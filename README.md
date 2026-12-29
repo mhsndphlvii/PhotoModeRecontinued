@@ -1,6 +1,8 @@
-# Photo Mode Extended
+# mhsndphlvi native photomode
 
 Adds a free camera, wider zoom, roll, light presets and high-resolution photos to the game's own Photo Mode.
+
+A fork of Photo Mode Extended by elmaleek03 that adds support for the **native version of Tequila**. Original: [elmaleek03/photomodeextended](https://github.com/elmaleek03/photomodeextended).
 
 For game build **1.0.2.1**, offline story mode only. On any other build it changes nothing. See [CHANGELOG.md](CHANGELOG.md) for versions.
 
@@ -103,6 +105,14 @@ build-native.cmd
 ```
 
 This tests the plugin and leaves it in `native-package\plugins`.
+
+Without Visual Studio, from Git Bash with a clang for Windows (llvm-mingw; the one in Windhawk is found by itself):
+
+```sh
+GAME=/d/path/game_scarlett_master.exe VISE=/path/to/VISE ./build-tequila.sh
+```
+
+It also runs the tests with a stand-in for Tequila's controller function, installed before and after the plugin.
 
 ## Release
 

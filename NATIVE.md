@@ -1,4 +1,4 @@
-# Photo Mode Extended — native Photo Mode
+# mhsndphlvi native photomode — native Photo Mode
 
 Changes the game's own Photo Mode instead of adding a separate camera or menu.
 
@@ -54,7 +54,7 @@ Collision has no toggle. Remove the file and restart to get collision back. Game
 * `pause state: ...`: how Photo Mode holds the world still, for a future safe way to run time.
 * `field of view ... is the game's own setting now`: our buttons and the game's setting agree. `the menu has our ...`: the menu script uses our number. `... changed in the menu`: the stock menu took over.
 * `the menu took loaded light N` / `light N is in the menu`: a slot of the Lighting list now holds a loaded light.
-* `controller found`: the plugin sees the controller the game is using.
+* `controller found`: the plugin sees the controller the game is using. `controller found, read by the runner`: the same, and the runner (the native version of Tequila) reads it in place of the game.
 * `this game build is not supported, nothing changed`: a different game version.
 
 ## Build

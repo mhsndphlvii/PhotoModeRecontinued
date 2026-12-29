@@ -11,7 +11,18 @@
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <windows.graphics.capture.interop.h>
+#ifdef __MINGW32__
+// This header is missing there. Both come from the Windows SDK's version of it.
+namespace Windows::Graphics::DirectX::Direct3D11 {
+struct IDirect3DDxgiInterfaceAccess:IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetInterface(REFIID iid,void** p)=0;
+};
+}
+__CRT_UUID_DECL(::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess,0xA9B3D012,0x3DF2,0x4EE3,0xB8,0xD1,0x86,0x95,0xF4,0x57,0xD3,0xC1)
+extern "C" HRESULT WINAPI CreateDirect3D11DeviceFromDXGIDevice(IDXGIDevice* device,IInspectable** out);
+#else
 #include <windows.graphics.directx.direct3d11.interop.h>
+#endif
 #include <string>
 #pragma comment(lib,"windowsapp.lib")
 #pragma comment(lib,"d3d11.lib")
@@ -27,15 +38,19 @@ namespace d3d=winrt::Windows::Graphics::DirectX::Direct3D11;
 using winrt::check_hresult;
 using winrt::com_ptr;
 
-// This process's largest visible window.
+// This process's largest visible window. Overlays (VISE's menu, for one) lie over the game at the
+// same size and would come first: they let clicks through or stay off the taskbar. One of those
+// only counts when there is nothing else.
 inline HWND gameWindow() {
-    struct Best {HWND window=nullptr;LONGLONG area=0;} best;
+    struct Best {HWND window=nullptr;LONGLONG area=0;bool overlay=true;} best;
     EnumWindows([](HWND w,LPARAM p)->BOOL {
         DWORD pid=0;GetWindowThreadProcessId(w,&pid);
         RECT r{};
         if(pid!=GetCurrentProcessId()||!IsWindowVisible(w)||IsIconic(w)||!GetClientRect(w,&r)) return TRUE;
+        const bool overlay=GetWindowLongPtrW(w,GWL_EXSTYLE)&(WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE);
         auto& b=*reinterpret_cast<Best*>(p);
-        if(const LONGLONG area=LONGLONG(r.right)*r.bottom;area>b.area) b={w,area};
+        const LONGLONG area=LONGLONG(r.right)*r.bottom;
+        if(area>0 && (overlay==b.overlay?area>b.area:b.overlay)) b={w,area,overlay};
         return TRUE;
     },reinterpret_cast<LPARAM>(&best));
     return best.window;
@@ -132,7 +147,7 @@ inline bool writePng(const std::wstring& path,hires::Image& image) {
     {
         Gdiplus::Bitmap bitmap(image.w,image.h,image.w*4,PixelFormat32bppRGB,image.data.data());
         const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
-        saved=bitmap.Save(path.c_str(),&png)==Gdiplus::Ok;
+        saved=bitmap.Save(path.c_str(),&png,nullptr)==Gdiplus::Ok;
     }
     Gdiplus::GdiplusShutdown(token);
     return saved;

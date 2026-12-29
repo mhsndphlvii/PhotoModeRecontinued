@@ -24,7 +24,9 @@
 // (framingRead), so the left stick does not move the orbit camera behind the scenes.
 //
 // Input comes from the game's own pad object (padUpdate), so it works with every controller
-// the game itself responds to.
+// the game itself responds to. On Windows its entry in the pad's function table is replaced, not
+// the function: the native version of Tequila puts its own function there, and gives up on all
+// input when it finds the first bytes changed (PadSlot).
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -365,6 +367,8 @@ struct Buttons {
 
 using PadUpdate=void(GAME_CALL*)(uint8_t* pad);
 PadUpdate padOriginal;
+constexpr uint64_t padFunction=0x07A4150;
+constexpr uint8_t padBytes[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0xF8,0x00,0x00,0x00,0xC5,0x78,0x29,0x8C,0x24};
 void GAME_CALL padUpdate(uint8_t* pad) {
     padOriginal(pad);
     const auto index=get<uint32_t>(pad+padIndex);
@@ -397,6 +401,37 @@ void GAME_CALL padUpdate(uint8_t* pad) {
         memcpy(pad+padLook+i*4,&v,4);
     }
 }
+#ifdef _WIN32
+// The game only ever calls padUpdate through this entry of the pad's function table. Whatever is
+// at padFunction, the game's own code or a runner's, still runs first, no matter which of us
+// came first.
+struct PadSlot {
+    static constexpr uint64_t rva=0x65F1CD0;
+    bool on=false;
+    static bool swap(void* from,void* to) {
+        const auto slot=reinterpret_cast<void**>(game+rva);
+        DWORD old=0,unused=0;
+        if(!VirtualProtect(slot,sizeof *slot,PAGE_READWRITE,&old)) return false;
+        const bool done=InterlockedCompareExchangePointer(slot,to,from)==from;
+        VirtualProtect(slot,sizeof *slot,old,&unused);
+        return done;
+    }
+    vise_status_t install() {
+        const auto stock=game+padFunction;
+        if(get<uint8_t*>(game+rva)!=stock) return VISE_ERR_UNAVAILABLE;
+        padOriginal=reinterpret_cast<PadUpdate>(stock);                // before the first call can arrive
+        if(!swap(stock,reinterpret_cast<void*>(&padUpdate))) return VISE_ERR_UNAVAILABLE;
+        on=true;
+        return VISE_OK;
+    }
+    void remove() {
+        if(!on) return;
+        if(!swap(reinterpret_cast<void*>(&padUpdate),game+padFunction))
+            note("PhotoModeExtended: the pad entry was changed by something else and stays");
+        on=false;
+    }
+} padSlot;
+#endif
 struct Stick {float x=0,y=0;};
 Stick readStick() {
     Stick out;
@@ -1261,7 +1296,8 @@ void work() {
     static bool padLogged=false;
     if(!padLogged && padSeen.load(std::memory_order_relaxed)) {
         padLogged=true;
-        host->log(host->ctx,VISE_LOG_INFO,view("PhotoModeExtended: controller found"));
+        host->log(host->ctx,VISE_LOG_INFO,view(memcmp(game+padFunction,padBytes,sizeof padBytes)?
+            "PhotoModeExtended: controller found, read by the runner":"PhotoModeExtended: controller found"));
     }
     // Only if the game's light update is not running: it does this itself, at a better moment.
     if(GetTickCount64()-lightsApplied>1000) {
@@ -1313,6 +1349,9 @@ void cleanup() {
     if(addHook.id) host->unregister_hook(host->ctx,addHook);
     if(lightHook.id) host->unregister_hook(host->ctx,lightHook);
     if(textHook.id) host->unregister_hook(host->ctx,textHook);
+#ifdef _WIN32
+    padSlot.remove();
+#endif
     if(padHook.id) host->unregister_hook(host->ctx,padHook);
     if(updateHook.id) host->unregister_hook(host->ctx,updateHook);
     if(standingHook.id) host->unregister_hook(host->ctx,standingHook);
@@ -1326,7 +1365,6 @@ constexpr uint8_t collisionBytes[]={0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x28,0x40
 constexpr uint8_t sweepBytes[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0x58,0x0E,0x00,0x00,0xC5,0xF8,0x29,0xBC,0x24};
 constexpr uint8_t updateBytes[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0x30,0x01,0x00,0x00,0xC5,0x78,0x29,0xA4,0x24,0x20,0x01};
 constexpr uint8_t standingBytes[]={0x56,0x53,0x48,0x81,0xEC,0xB8,0x00,0x00,0x00,0xC5,0x78,0x29,0xB4,0x24,0xA0,0x00,0x00,0x00,0xC5,0x78,0x29,0xAC,0x24,0x90};
-constexpr uint8_t padBytes[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0xF8,0x00,0x00,0x00,0xC5,0x78,0x29,0x8C,0x24};
 constexpr uint8_t textBytes[]={0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x50,0x48,0x89,0xCE,0x48,0x8B,0x49,0x10,0x48,0x89,0xD7};
 constexpr uint8_t lightBytes[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x78,0x8B,0x69,0x24,0x48,0x89,0xCE,0x85,0xED};
 constexpr uint8_t addBytes[]={0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xEC,0x30,0x8B,0x59,0x24,0x48,0x89,0xCE};
@@ -1338,7 +1376,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) {
     if(!api||!info||api->abi_major!=1||api->abi_minor<6||
        api->size<offsetof(vise_host_api_v1,unregister_hook)+sizeof(void*)) return VISE_ERR_ABI_MISMATCH;
     host=api;
-    *info={sizeof(*info),1,6,view("Photo Mode Extended"),view(PME_VERSION),view("PhotoModeExtended")};
+    *info={sizeof(*info),1,6,view("mhsndphlvi native photomode"),view(PME_VERSION),view("PhotoModeExtended")};
     if(!host->log||!host->register_tick||!host->unregister_tick||!host->register_hook||!host->unregister_hook||!host->target_image||!host->register_hud||!host->unregister_hud||!host->invoke_native) return VISE_ERR_NOT_SUPPORTED;
     seen=false;
     vise_target_image_info_v1 image{};
@@ -1351,11 +1389,16 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) {
     if(status==VISE_OK) status=hook(0x32237E0,&framingRead,&framingOriginal,framingBytes,&framingHook);
     if(status==VISE_OK) status=hook(0x3222D50,&orbitUpdate,&orbitOriginal,updateBytes,&updateHook);
     if(status==VISE_OK) status=hook(0x3220C70,&standingUpdate,&standingOriginal,standingBytes,&standingHook);
-    if(status==VISE_OK) status=hook(0x07A4150,&padUpdate,&padOriginal,padBytes,&padHook);
     if(status==VISE_OK) status=hook(0x0C3F3E0,&textResolve,&textOriginal,textBytes,&textHook);
     if(status==VISE_OK) status=hook(0x2361430,&lightsApply,&lightsOriginal,lightBytes,&lightHook);
     if(status==VISE_OK) status=hook(0x2361BE0,&lightAdd,&addOriginal,addBytes,&addHook);
     if(status==VISE_OK) status=hook(0x45070E0,&framingWrite,&writeOriginal,writeBytes,&writeHook);
+    // After the hooks above: they have checked that this is the right build.
+#ifdef _WIN32
+    if(status==VISE_OK) status=padSlot.install();
+#else
+    if(status==VISE_OK) status=hook(padFunction,&padUpdate,&padOriginal,padBytes,&padHook);
+#endif
     if(status==VISE_OK) status=host->register_tick(host->ctx,tick,nullptr,&tickHook);
     if(status==VISE_OK) status=host->register_hud(host->ctx,drawHud,nullptr,&hudHook);
     if(status!=VISE_OK) cleanup();

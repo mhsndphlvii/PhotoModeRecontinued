@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.3-tequila.1 - 2026-12-29
+
+- This fork is called mhsndphlvi native photomode. The file is still `PhotoModeExtended.asi`.
+- Works with the native version of Tequila (Experimental: Native PC renderer). Tequila puts its own function in place of the game's controller update and checks its first bytes before that. The mod now replaces the entry in the pad's function table and leaves the function alone, so both work, whichever loads first.
+- High-res photos no longer pick an overlay window, such as VISE's menu, that lies over the game.
+- `build-tequila.sh` builds and tests with clang, without Visual Studio.
+- The PengVIn (Linux) version is unchanged.
+
 ## 0.9.3 - 2026-12-23
 
 - Zoom and roll buttons change the stock menu's own settings, so both stay in step.

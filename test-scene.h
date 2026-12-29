@@ -3,14 +3,21 @@
 #include "hires.h"
 namespace testScene {
 using namespace hires;
+// A sine good to 0.001. The library's is so slow with some compilers that the pretend game drops
+// below three frames a second, and the plugin takes Photo Mode for closed.
+inline float wave(float x) {
+    x*=.15915494f;x-=std::floor(x+.5f);                               // turns, -0.5 to 0.5
+    const float y=8*x-16*x*std::fabs(x);
+    return y*(.775f+.225f*std::fabs(y));
+}
 // Fine lines, letters-like blocks and smooth shading, as a function of direction only.
 inline void scene(V3 d,float (&c)[3]) {
     const float a=d.x/d.y,e=d.z/d.y;
     auto hash=[](int x,int y){uint32_t n=uint32_t(x)*374761393u+uint32_t(y)*668265263u;n=(n^(n>>13))*1274126177u;return float((n^(n>>16))&255)/255;};
     const float blocks=hash(int(std::floor(a*260)),int(std::floor(e*260))),coarse=hash(int(std::floor(a*30)),int(std::floor(e*30)));
-    const float line=std::fabs(std::sin(a*500+e*210))<.25f?0.f:1.f;
+    const float line=std::fabs(wave(a*500+e*210))<.25f?0.f:1.f;
     const float ground=e<-.12f?.55f:1;
-    c[0]=(60+90*coarse+70*blocks*line)*ground;c[1]=(50+60*coarse+100*blocks)*ground;c[2]=(70+50*std::sin(a*9)+80*blocks*line)*ground;
+    c[0]=(60+90*coarse+70*blocks*line)*ground;c[1]=(50+60*coarse+100*blocks)*ground;c[2]=(70+50*wave(a*9)+80*blocks*line)*ground;
 }
 inline Image shoot(const Basis& b,float tanX,float tanY,int w,int h,float gain,float vignette,float soft,float pixel=1) {
     Image out;out.size(w,h);

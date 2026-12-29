@@ -105,7 +105,24 @@ static void GAME_CALL listDevices(uint32_t,void*,uint8_t* list) {   // count at 
 static bool GAME_CALL isPad(void*) {return true;}
 static void GAME_CALL currentReading(void*,void** out) {*out=reading;}
 static uint8_t *secondPad; // the game can feed one controller to several pads
+#ifdef _WIN32
+// The game calls the pad update only through the pad's function table.
+constexpr uint64_t padSlot=0x65F1CD0;
+constexpr int hookCount=9;
+static void* padEntry() {void* f;memcpy(&f,base+padSlot,8);return f;}
+static void padFrame() {for(auto p:{pad,secondPad}) reinterpret_cast<void(GAME_CALL*)(uint8_t*)>(padEntry())(p);}
+// A runner that puts its own function in place of the pad update, as the native version of Tequila
+// does. It gives up on all input when the first bytes are not the game's.
+static uint8_t padStock[32];static int runnerCalls;
+static void GAME_CALL runnerPad(uint8_t* p) {++runnerCalls;reinterpret_cast<void(GAME_CALL*)(uint8_t*)>(patches[1].trampoline)(p);}
+static void runnerInput() {
+    assert(patches[1].rva==0x7A4150 && !memcmp(base+0x7A4150,padStock,32));
+    follow(patches[1],reinterpret_cast<void*>(&runnerPad));
+}
+#else
+constexpr int hookCount=10;
 static void padFrame() {for(auto p:{pad,secondPad}) reinterpret_cast<void(GAME_CALL*)(uint8_t*)>(base+0x7A4150)(p);}
+#endif
 static float pan=.3f,distance=6;
 static Vec lookNow{-1,0,0};
 static bool freshCamera=false;
@@ -199,6 +216,11 @@ std::string logged;                                               // everything 
 #endif
 int main(int argc,char** argv) {
     setvbuf(stdout,nullptr,_IONBF,0);
+#ifdef _WIN32
+    // Last argument: when the runner takes over the pad update, before the plugin or after it.
+    const bool runnerFirst=!strcmp(argv[argc-1],"runner-first"),runnerLast=!strcmp(argv[argc-1],"runner-last");
+    if(runnerFirst||runnerLast) --argc;
+#endif
     assert(argc==3||argc==4);
 #ifdef _WIN32
     AddVectoredExceptionHandler(0,[](EXCEPTION_POINTERS* e)->LONG {
@@ -284,7 +306,16 @@ int main(int argc,char** argv) {
 #endif
     vise_plugin_info_v1 info{};
     puts("plugin:");
-    assert(init(&h,&info)==VISE_OK && hooks==10 && ticks==1);
+#ifdef _WIN32
+    memcpy(padStock,base+0x7A4150,32);assert(padEntry()==base+0x7A4150);
+    if(runnerFirst) runnerInput();
+#endif
+    assert(init(&h,&info)==VISE_OK && hooks==hookCount && ticks==1);
+#ifdef _WIN32
+    assert(padEntry()!=base+0x7A4150);
+    if(runnerLast) runnerInput();                                     // finds the game's own bytes
+    if(!runnerFirst&&!runnerLast) assert(!memcmp(base+0x7A4150,padStock,32));
+#endif
     run(true);
     tickFn(nullptr,0);
     puts("free camera:");
@@ -562,8 +593,12 @@ int main(int argc,char** argv) {
         constexpr int w=640,h=360,a=4,b=8,dUp=0x40,dRight=0x200,rb=0x800;
 #ifdef _WIN32
         WNDCLASSW kind{};kind.lpfnWndProc=DefWindowProcW;kind.hInstance=GetModuleHandleW(nullptr);kind.lpszClassName=L"PhotoTest";RegisterClassW(&kind);
-        const HWND window=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"PhotoTest",L"Photo test",WS_POPUP,40,40,w,h,nullptr,nullptr,kind.hInstance,nullptr);assert(window);
+        const HWND window=CreateWindowExW(0,L"PhotoTest",L"Photo test",WS_POPUP,40,40,w,h,nullptr,nullptr,kind.hInstance,nullptr);assert(window);
         SetWindowPos(window,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        // An empty overlay over it, like VISE's menu: the photo must be of the game.
+        const HWND overlay=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE,L"PhotoTest",L"Overlay",WS_POPUP,40,40,w,h,window,nullptr,kind.hInstance,nullptr);assert(overlay);
+        SetLayeredWindowAttributes(overlay,0,0,LWA_ALPHA);
+        SetWindowPos(overlay,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
 #endif
         using hires::V3;
         auto axis=[&](size_t at){V3 v;memcpy(&v,camera+at,12);return v;};
@@ -685,7 +720,7 @@ int main(int argc,char** argv) {
         frame(orbit);frame(orbit);assert(lens()==homeFov);
         }
 #ifdef _WIN32
-        DestroyWindow(window);
+        DestroyWindow(overlay);DestroyWindow(window);
 #endif
         lookNow={-1,0,0};frame(orbit);
     }
@@ -716,9 +751,19 @@ int main(int argc,char** argv) {
     printf("  other camera type: x=%.3f flag=%d (still collides)\n",g.x,camera[0x5C10+0x116C]&1);
     assert(std::fabs(g.x-102)<.01f && (camera[0x5C10+0x116C]&1));
     stop(&h);assert(!hooks&&!ticks&&!huds);
+#ifdef _WIN32
+    assert(padEntry()==base+0x7A4150);                                // and the runner's function stays
+    if(runnerFirst||runnerLast) {assert(base[0x7A4150]==0xE9&&runnerCalls>100);assert(logged.find("controller found, read by the runner")!=std::string::npos);}
+    else assert(logged.find("controller found\n")!=std::string::npos);
+    {   // Someone else is in the function table: nothing may change.
+        void* theirs=reinterpret_cast<void*>(&runnerPad);void* stock=base+0x7A4150;
+        memcpy(base+padSlot,&theirs,8);assert(init(&h,&info)==VISE_ERR_UNAVAILABLE && !hooks && !ticks && padEntry()==theirs);
+        memcpy(base+padSlot,&stock,8);
+    }
+#endif
     puts("after unload:");run(false);
 
-    for(failAt=0;failAt<10;failAt++) assert(init(&h,&info)==refused(VISE_ERR_UNAVAILABLE) && !hooks && !ticks);
+    for(failAt=0;failAt<hookCount;failAt++) assert(init(&h,&info)==refused(VISE_ERR_UNAVAILABLE) && !hooks && !ticks);
     failAt=-1;
     if(!mainPart) {printf("Part \"%s\" passed.\n",argv[3]);return 0;}
     // Presets and speeds survive a restart.
