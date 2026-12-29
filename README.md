@@ -130,6 +130,15 @@ Version numbers: raise the last one for fixes, the middle one for new features.
 
 The mod is `native_photo.cpp`, with `hires.h` and `window_shot.h` for high-res photos. `photo.cpp`, `build.cmd` and `build-vise.cmd` belong to older editions and are not needed.
 
+## Future Plans
+
+* Expand compatibility across all major GTA VI launchers and runners, including native modes such as Tequila Native and VODKA Continued.
+* Introduce an improved, more polished, and intuitive UI.
+* Simplify camera controls for a smoother and more user-friendly experience.
+* Further expand camera customization and photography features.
+
+More improvements and features coming soon!
+
 ## Credits
 
 * [VISE](https://github.com/letilav0/VISE) by letilav0 (MIT)
