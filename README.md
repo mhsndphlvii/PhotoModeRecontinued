@@ -8,6 +8,7 @@ For game build **1.0.2.1**, offline story mode only. On any other build it chang
 
 ## Features
 
+* **Tequila Native support:** works with Tequila's native PC version, which the original mod does not.
 * **No collision:** the Photo Mode camera passes through walls and objects.
 * **Free camera:** fly anywhere instead of orbiting the character.
 * **More zoom and roll:** goes past the limits of the stock menu.
@@ -23,6 +24,7 @@ For game build **1.0.2.1**, offline story mode only. On any other build it chang
 
 VISE lists these launchers and runners as supported, among others: VODKA, Aura, LarpCity, CNF-Larp, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, ReVIctory, VIctory, Vesper, AmericasLauncher and Ignition. This mod has not been tested on each of them.
 
+* **Tequila** is supported, including its native version (**Experimental: Native PC renderer**). Put the plugin in the `plugins` folder beside `tequila.exe`, not in `native` or `mods`.
 * **Kelvaroq** uses its own VISE package: follow [VISE's Kelvaroq guide](https://github.com/letilav0/VISE/blob/main/docs/kelvaroq.md).
 * **Coroq** does not load `.asi` files itself, and this mod has not been tested there.
 * **PengVIn (Linux)** has a separate version that does not need VISE: see [linux/README.md](linux/README.md).
@@ -132,7 +134,7 @@ The mod is `native_photo.cpp`, with `hires.h` and `window_shot.h` for high-res p
 
 ## Future Plans
 
-* Expand compatibility across all major GTA VI launchers and runners, including native modes such as Tequila Native and VODKA Continued.
+* Expand compatibility across all major GTA VI launchers and runners, including VODKA Continued. Tequila Native is already supported.
 * Introduce an improved, more polished, and intuitive UI.
 * Simplify camera controls for a smoother and more user-friendly experience.
 * Further expand camera customization and photography features.
