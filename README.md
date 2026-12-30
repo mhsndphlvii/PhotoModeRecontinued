@@ -74,11 +74,11 @@ Tried it on another launcher? [Tell me](https://github.com/mhsndphlvii/PhotoMode
 
 ## Features
 
-| | |
-| :---: | :---: |
-| <img src="assets/screenshots/photo-1.jpg" alt="Photo under dark clouds" width="100%"> | <img src="assets/screenshots/photo-2.jpg" alt="Photo in green fog" width="100%"> |
-
-<p align="center"><sub>Photos taken with the mod, made smaller for this page</sub></p>
+<p align="center">
+  <img src="assets/screenshots/photo-1.jpg" alt="Photo under dark clouds" width="49%">
+  <img src="assets/screenshots/photo-2.jpg" alt="Photo in green fog" width="49%">
+  <br><sub>Photos taken with the mod, made smaller for this page</sub>
+</p>
 
 * **Free camera:** fly anywhere, through walls too.
 * **More zoom and roll** than the game allows.
@@ -91,9 +91,12 @@ Tried it on another launcher? [Tell me](https://github.com/mhsndphlvii/PhotoMode
 
 The panel at the top right shows the buttons for what you are using:
 
-| Xbox | PlayStation | Keyboard |
-| :---: | :---: | :---: |
-| <img src="assets/screenshots/controls-xbox.jpg" alt="Controls panel with Xbox buttons" width="100%"> | <img src="assets/screenshots/controls-playstation.jpg" alt="Controls panel with PlayStation buttons" width="100%"> | <img src="assets/screenshots/controls-keyboard.jpg" alt="Controls panel with keyboard keys" width="100%"> |
+<p align="center">
+  <img src="assets/screenshots/controls-xbox.jpg" alt="Controls panel with Xbox buttons" width="32%">
+  <img src="assets/screenshots/controls-playstation.jpg" alt="Controls panel with PlayStation buttons" width="32%">
+  <img src="assets/screenshots/controls-keyboard.jpg" alt="Controls panel with keyboard keys" width="32%">
+  <br><sub>From left to right: Xbox, PlayStation, keyboard</sub>
+</p>
 
 <sub>The menu pictures on this page are previews: the mod's own menu drawn over a photo taken with it.</sub>
 
@@ -116,6 +119,8 @@ In free camera:
 In the normal orbit camera the buttons are the game's own. Only View / Share / V, the extra tab, and Menu / Options held with the D-pad (zoom and roll) are the mod's.
 
 Only View / Share / V switches between the two. Set up filters and lights with the game's own controls first; they stay on in free camera.
+
+<p align="center"><img src="assets/screenshots/menu.jpg" alt="The More settings menu with Render photo chosen" width="75%"><br><sub>The extra tab, More settings</sub></p>
 
 The extra tab holds light presets, look sensitivity, fly speed, time of day, weather, and at the bottom Render photo. Wet ground with puddles and a moving world are shown as coming soon. Photos go to `Pictures\Photo Mode Recontinued`.
 
