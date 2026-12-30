@@ -68,7 +68,7 @@ your launcher's folder\
 | Coroq | Not tested. Cannot load this mod by itself |
 | Linux (PengVIn) | Not in beta 1. See [linux/README.md](linux/README.md) |
 
-Tried it on another launcher? Tell me, even if it just works.
+Tried it on another launcher? [Tell me](https://github.com/mhsndphlvii/PhotoModeRecontinued/issues/new), even if it just works.
 
 ## Features
 
@@ -118,13 +118,13 @@ Try this first:
 
 ### Report a problem
 
-Still not working? Send me these three things:
+Still not working? **[Open a report here](https://github.com/mhsndphlvii/PhotoModeRecontinued/issues/new)** (you need a free GitHub account) with these three things:
 
 1. Your launcher's name and version.
 2. What you did and what happened.
-3. The file **`vise.log`** from your launcher's folder. Copy it **right after** the problem, before you start the game again.
+3. The file **`vise.log`** from your launcher's folder. Copy it **right after** the problem, before you start the game again. Drag the file into the text box of the report.
 
-The log can contain folder names from your PC. Have a look first, and remove your name if it is in there.
+Reports are public, and the log can contain folder names from your PC. Have a look first, and remove your name if it is in there.
 
 ### Known limits
 
