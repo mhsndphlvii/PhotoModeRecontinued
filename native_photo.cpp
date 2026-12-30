@@ -1,13 +1,16 @@
 // Photo Mode Extended, native edition: extends the game's own Photo Mode camera. No menu
 // or camera of its own. Built for game build 1.0.2.1 only.
 //  - The camera moves through walls and objects.
-//  - Options or Share switches between the stock orbit camera and a free camera.
+//  - Share (V) switches between the stock orbit camera and a free camera. No other button does.
+//  - In free camera the D-pad, L1/R1 and the stick clicks work the camera, and the
+//    game's menu does not get them.
+//  - The keyboard flies too (Keys). It is read directly, whatever the runner makes of the keys.
 //  - In free camera R2 rises and L2 sinks.
-//  - A short button guide, drawn over the game, shows the switch and the L2/R2 meaning.
+//  - A panel at the top right shows the controls all the time. L3+R3 (Alt+H) hides it.
 //  - Options+R1 opens an extra tab, drawn over the game (panel): light presets, look and fly
-//    speed. While it is open the stock menu gets no buttons.
+//    speed. While it is open the stock menu gets no buttons. Circle, Options or Options+R1 closes it.
 //  - Options with D-pad up or down zooms in or out (field of view), left or right tilts (roll).
-//  - The extra tab can also save a photo with 2 or 4 times the screen's resolution (takePhoto).
+//  - The extra tab can also save a photo with 1, 2 or 4 times the screen's resolution (takePhoto).
 // Nothing here may unfreeze the world in Photo Mode: 0.8.0 to 0.8.2 did, and it hangs the game
 // or corrupts its job queues (watchdog abort 0x2215C35, bad write 0x221C27E).
 //
@@ -31,6 +34,11 @@
 #define NOMINMAX
 #include <windows.h>
 #include "window_shot.h"
+#include "progress.h"
+#include "sting.h"
+#include <mmsystem.h>
+#pragma comment(lib,"winmm.lib")
+#include "logo.h"
 #define GAME_CALL                        // how the game calls functions: here, like everyone else
 #else
 #include "linux/platform.h"              // PengVIn: the same game code inside a Linux program
@@ -46,6 +54,7 @@
 #include <deque>
 #include <emmintrin.h>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -53,7 +62,7 @@
 
 namespace {
 const vise_host_api_v1* host;
-vise_handle_t collisionHook{},sweepHook{},updateHook{},standingHook{},framingHook{},padHook{},textHook{},lightHook{},addHook{},writeHook{},tickHook{},hudHook{};
+vise_handle_t collisionHook{},sweepHook{},updateHook{},standingHook{},framingHook{},padHook{},lightHook{},addHook{},writeHook{},tickHook{},hudHook{};
 std::atomic<bool> seen{};
 uint8_t* game;
 
@@ -121,6 +130,12 @@ template<class... A> void note(const char* format,A... args) {
     std::lock_guard guard(noteLock);
     if(notes.size()<128) notes.emplace_back(text);
 }
+// For the start, on VISE's own thread: when that fails, work() never runs.
+template<class... A> void noteNow(const char* format,A... args) {
+    char text[320];
+    snprintf(text,sizeof text,format,args...);
+    host->log(host->ctx,VISE_LOG_INFO,view(text));
+}
 
 uint8_t* activeCamera() {
     auto director=get<uint8_t*>(game+0x98C14C8);
@@ -186,8 +201,9 @@ struct Shared {
     }
     void reset() {std::lock_guard guard(lock);mine=pinned=known=took=false;}
     // After the stock update. "seen" is what it made of the setting, the result goes on screen.
-    template<class Limit> float update(float seen,float move,Limit limit) {
+    template<class Limit> float update(float seen,float move,Limit limit,const float* target=nullptr) {
         std::lock_guard guard(lock);
+        if(target) {move=*target-(pinned?wanted:seen);if(std::fabs(move)<.01f) move=0;}
         const auto time=GetTickCount64();
         const auto d=director();
         if(move) {
@@ -253,7 +269,9 @@ bool photoOpen();
 void work();
 
 // The extra tab. Changed by the pad, read by the cameras and the overlay.
-enum Row {rowLights,rowLook,rowFly,rowPhoto,rowCount};
+enum Row {rowLights,rowLook,rowFly,rowTime,rowWeather,rowWet,rowWorld,rowPhoto,rowCount};
+// Only announced, never chosen. The ground's levels are all set and held (setWet, holdWet), but the game does not draw them in Photo Mode.
+constexpr bool announced(int row) {return row==rowWet||row==rowWorld;}
 constexpr int lookSteps[]={10,20,30,40,50,60,70,80,90,100,125,150,175,200};            // percent
 constexpr float flySteps[]={.25f,.5f,1,2,3,4,6,8,12,16,24,40};                         // m/s
 constexpr int presetSlots=5;
@@ -266,6 +284,8 @@ std::atomic<int> lightJob{};
 enum ShotStage {shotNone,shotCountdown,shotTiles,shotSaving};
 std::atomic<int> shotStage{},shotScale{2};
 std::atomic<bool> shotCancel{};
+std::atomic<float> shotProgress{};                                  // 0 to 1
+std::atomic<ULONGLONG> shotDone{};std::atomic<int> doneWide{},doneHigh{};
 std::atomic<ULONGLONG> shotStart{};
 void startPhoto();
 std::atomic<int> rollMove{};                     // the same for roll, 1 is to the right
@@ -275,13 +295,44 @@ std::atomic<int> fovMove{};                      // -1, 0 or 1 while the buttons
 std::atomic<float> fovShown{};
 std::atomic<ULONGLONG> fovTime{};
 
+// Time and weather, for as long as Photo Mode is open. Wanted by the pad, done by skyWork().
+constexpr uint32_t joaat(const char* t) {
+    uint32_t h=0;
+    for(;*t;t++) {h+=uint8_t(*t>='A'&&*t<='Z'?*t+32:*t);h+=h<<10;h^=h>>6;}
+    h+=h<<3;h^=h>>11;return h+(h<<15);
+}
+struct Weather {const char* words;uint32_t names[2];float rain=0;};   // the first one this game has is used; rain: at least this much
+constexpr Weather weathers[]={{"As in the game",{}},{"Sunny",{joaat("SUNNY"),joaat("EXTRASUNNY")}},{"Clear",{joaat("CLEAR")}},{"Cloudy",{joaat("CLOUDS")}},
+    {"Overcast",{joaat("OVERCAST")}},{"Dark clouds",{joaat("OVERCASTDARK")}},{"Misty",{joaat("MISTY")}},{"Fog",{joaat("FOG"),joaat("FOGGY")}},
+    {"Drizzle",{joaat("DRIZZLE")},.3f},{"Rain",{joaat("RAIN")},.7f},{"Thunderstorm",{joaat("THUNDER")},1},{"Hail",{joaat("HAIL")},.7f},{"Hurricane",{joaat("HURRICANE")},1}};
+static_assert(joaat("THUNDER")==0xB677829F);
+constexpr int weatherCount=int(std::size(weathers)),timeSteps=48;     // half hours
+std::atomic<uint32_t> weatherHash[weatherCount]{};                    // 0: not in this game
+std::atomic<int> timeWant{-1},timeIs{-1},weatherWant{},weatherIs{},ownMinutes{-1};   // -1 and 0: the game's own
+std::atomic<int> wetWant{-1},wetIs{-1};                             // tenths, -1: the game's own
+std::atomic<bool> wetKnown{};
+std::atomic<ULONGLONG> skyAsked{};
+
 void changeRow(int by) {
     auto step=[&](std::atomic<int>& v,int count){v=std::clamp(v+by,0,count-1);};
     switch(tabRow) {
         case rowLights:presetSlot=(presetSlot+by+presetSlots)%presetSlots;break;
         case rowLook:step(lookStep,int(std::size(lookSteps)));settingsChanged=true;break;
         case rowFly:step(flyStep,int(std::size(flySteps)));settingsChanged=true;break;
-        case rowPhoto:shotScale=shotScale==2?4:2;break;
+        case rowPhoto:shotScale=by>0?shotScale==4?1:shotScale*2:shotScale==1?4:shotScale/2;break;
+        case rowTime: {
+            const int own=ownMinutes,now=timeWant;
+            if(own<0) break;
+            timeWant=((now>=0?now+by:by>0?own/30+1:(own+29)/30-1)+timeSteps)%timeSteps;skyAsked=GetTickCount64();
+            break;
+        }
+        case rowWeather: {
+            int next=weatherWant;
+            do next=(next+by+weatherCount)%weatherCount; while(next && !weatherHash[next]);
+            weatherWant=next;skyAsked=GetTickCount64();
+            break;
+        }
+        case rowWet:if(wetKnown) {wetWant=(wetWant+1+by+12)%12-1;skyAsked=GetTickCount64();}break;
     }
 }
 
@@ -289,12 +340,125 @@ void changeRow(int by) {
 // device into padRaw and padSticks, then derives what the rest of the game reads:
 // padHeld, padAnalog (one float per button) and the two sticks at padLook.
 constexpr size_t padIndex=0x2C, padHeld=0x30, padLook=0x40, padAnalog=0x48, padConnected=0x45C, padSticks=0x498, padRaw=0x4A8;
-constexpr uint32_t l1=1u<<2,r1=1u<<3,circle=1u<<5,cross=1u<<6,square=1u<<7,share=1u<<8,options=1u<<11,
+constexpr uint32_t l1=1u<<2,r1=1u<<3,triangle=1u<<4,circle=1u<<5,cross=1u<<6,square=1u<<7,share=1u<<8,options=1u<<11,
     up=1u<<12,right_=1u<<13,down=1u<<14,left=1u<<15,dpad=up|right_|down|left,face=0xF0;
+std::atomic<ULONGLONG> photoTime{};      // last update of any Photo Mode camera
 std::atomic<unsigned> toggles{};         // camera switches asked for so far
 std::atomic<uint64_t> leftStick[4]{};    // x and y (up positive) as two floats
 std::atomic<uint64_t> triggerPair[4]{};  // L2 and R2, 0 to 1, as two floats
 std::atomic<bool> padSeen{};
+
+constexpr uint32_t l3=1u<<9,r3=1u<<10;
+std::atomic<bool> panelHidden{};         // L3+R3 or Alt+H
+std::atomic<ULONGLONG> panelTime{};      // when it was last hidden or shown
+std::atomic<bool> fast{},fastKey{};      // L3 switches it, Shift holds it
+std::atomic<bool> resetZoom{},resetRoll{};
+// What the player touched last. The guide draws its buttons.
+enum Device {devXbox,devSony,devKeys};
+std::atomic<int> device{devXbox};
+std::atomic<ULONGLONG> speedTime{};
+std::atomic<bool> placeWanted{};         // Options was pressed: Photo Mode may be next
+std::atomic<float> keyX{},keyY{},keyLift{},keyLookX{},keyLookY{};
+constexpr float fastTimes=3,keyLook=.6f;
+enum Key:uint32_t {kW=1,kA=2,kS=4,kD=8,kUp=16,kDown=32,kLeft=64,kRight=128,kSpace=256,kCtrl=512,kShift=1024,kQ=2048,kE=4096,
+    kZ=8192,kC=16384,kX=32768,kT=65536,kV=1u<<17,kEnter=1u<<18,kBack=1u<<19,kOne=1u<<20,kTwo=1u<<21,kAlt=1u<<22,kH=1u<<23,kF=1u<<24};
+constexpr uint32_t kArrows=kUp|kDown|kLeft|kRight,kBody=kSpace|kCtrl|kShift,kView=kQ|kE|kZ|kC|kX|kOne|kTwo;
+uint32_t readKeys() {
+#ifdef _WIN32
+    DWORD owner=0;
+    GetWindowThreadProcessId(GetForegroundWindow(),&owner);
+    if(owner!=GetCurrentProcessId()) return 0;
+    constexpr int codes[]={'W','A','S','D',VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_SPACE,VK_CONTROL,VK_SHIFT,'Q','E','Z','C','X','T','V',VK_RETURN,VK_BACK,'1','2',VK_MENU,'H','F'};
+    uint32_t down=0;
+    for(size_t i=0;i<std::size(codes);i++) if(GetAsyncKeyState(codes[i])&0x8000) down|=1u<<i;
+    return down;
+#else
+    return 0;
+#endif
+}
+
+// The pad object holds all controllers in one, and a runner may add the keyboard to it. So a key or
+// mouse button that is down means the keyboard; a pad that moves without one is a real controller.
+// Which make: Windows' own Xbox interface sees it move, or else a Sony controller is plugged in.
+#ifdef _WIN32
+bool anyKeyDown() {
+    DWORD owner=0;
+    GetWindowThreadProcessId(GetForegroundWindow(),&owner);
+    if(owner!=GetCurrentProcessId()) return false;
+    for(int k=1;k<255;k++) if((k<0xC3||k>0xDA) && GetAsyncKeyState(k)&0x8000) return true;      // 0xC3 to 0xDA are pad buttons
+    return false;
+}
+struct XState {DWORD packet;WORD buttons;BYTE triggers[2];SHORT sticks[4];};
+bool xboxMoves() {
+    using GetState=DWORD(WINAPI*)(DWORD,XState*);
+    static const auto state=[]()->GetState {
+        const auto m=LoadLibraryExW(L"xinput1_4.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return m?reinterpret_cast<GetState>(reinterpret_cast<void*>(GetProcAddress(m,"XInputGetState"))):nullptr;
+    }();
+    static DWORD packets[4]{};static bool known[4]{};
+    bool moves=false;
+    for(DWORD i=0;state && i<4;i++) {
+        XState now{};
+        if(state(i,&now)) {known[i]=false;continue;}
+        if(known[i] && now.packet!=packets[i]) moves=true;
+        if(now.buttons||now.triggers[0]>50||now.triggers[1]>50) moves=true;
+        for(int v:now.sticks) if(std::abs(v)>10000) moves=true;
+        packets[i]=now.packet;known[i]=true;
+    }
+    return moves;
+}
+bool sonyConnected() {
+    UINT count=0;
+    if(GetRawInputDeviceList(nullptr,&count,sizeof(RAWINPUTDEVICELIST))||!count) return false;
+    std::vector<RAWINPUTDEVICELIST> list(count+8);count=UINT(list.size());
+    const UINT got=GetRawInputDeviceList(list.data(),&count,sizeof(RAWINPUTDEVICELIST));
+    if(got==UINT(-1)) return false;
+    for(UINT i=0;i<got;i++) {
+        if(list[i].dwType!=RIM_TYPEHID) continue;
+        RID_DEVICE_INFO info{};info.cbSize=sizeof info;UINT size=sizeof info;
+        const UINT read=GetRawInputDeviceInfoW(list[i].hDevice,RIDI_DEVICEINFO,&info,&size);
+        if(read!=UINT(-1)&&read && info.hid.dwVendorId==0x054C && info.hid.usUsagePage==1 && (info.hid.usUsage==4||info.hid.usUsage==5)) return true;
+    }
+    return false;
+}
+std::atomic<int> padKind{devXbox};
+std::atomic<bool> asking{};
+// On a thread of its own: asking about controllers that are not there can take milliseconds.
+void askPadKind() {
+    if(asking.exchange(true)) return;
+    try {
+        std::thread([] {
+            try {
+                padKind=xboxMoves()||!sonyConnected()?devXbox:devSony;
+                if(device!=devKeys) device=padKind.load();
+            } catch(const std::exception&) {}
+            asking=false;
+        }).detach();
+    } catch(const std::exception&) {asking=false;}
+}
+struct Touch {
+    ULONGLONG looked=0,keyed=0,asked=0;bool moving=false,before=false;
+    void key() {keyed=GetTickCount64();device=devKeys;moving=false;}
+    void update(bool padMoves,bool pressed,bool open) {
+        const auto now=GetTickCount64();
+        // The moment a pad starts to move is always looked at: the key behind it may be up again soon.
+        const bool starts=pressed||(padMoves&&!before);
+        before=padMoves;
+        if(!starts && now-looked<(open?25u:100u)) return;
+        looked=now;
+        if(anyKeyDown()) return key();
+        if(keyed && now-keyed<300) return;                             // the runner's echo of a key dies away
+        if(padMoves) {
+            const bool first=!moving||device==devKeys;
+            device=padKind.load();
+            if(now-asked>(first&&open?150u:open?700u:5000u)) {asked=now;askPadKind();}
+        }
+        moving=padMoves;
+    }
+} touch;
+#else
+struct Touch {void key() {} void update(bool,bool,bool) {}} touch;
+#endif
 
 // Turns button changes into actions. Returns the buttons to hide from the game.
 struct Buttons {
@@ -302,6 +466,12 @@ struct Buttons {
     uint32_t pads[4]{},held=0,hidden=0;
     bool combined=false;                 // Options was used with another button
     ULONGLONG lastSwitch=0,repeatAt=0;
+    uint32_t stale=0;                    // held since before the buttons got another meaning: these do nothing until let go
+    uint32_t repeating=0,clicks=0;       // the D-pad direction that repeats; stick clicks that began in free camera
+    uint32_t rawHeld=0,echo=0,keys=0;    // echo: buttons the runner pressed because of a key of ours
+    ULONGLONG keyTime=0;
+    bool bothSticks=false;               // L3 and R3 were down together: neither acts alone
+    bool moves[4]{};                     // a stick or trigger of this pad is off its rest
 
     void switchCamera(const char* name) {
         const auto now=GetTickCount64();
@@ -312,56 +482,109 @@ struct Buttons {
         lastSwitch=now;
     }
     void steer(uint32_t pressed) {
-        if(pressed&up) tabRow=(tabRow+rowCount-1)%rowCount;
-        if(pressed&down) tabRow=(tabRow+1)%rowCount;
+        auto go=[](int by) {int row=tabRow;do row=(row+by+rowCount)%rowCount; while(announced(row));tabRow=row;};
+        if(pressed&up) go(-1);
+        if(pressed&down) go(1);
         if(pressed&left) changeRow(-1);
         if(pressed&right_) changeRow(1);
     }
+    void showTab(bool show) {
+        if(tabOpen.exchange(show)==show) return;
+        stale=held;repeating=0;
+        note("PhotoModeExtended: extra tab %s",show?"opened":"closed");
+    }
     // Several pads can carry the same controller, so they count as one.
-    uint32_t update(uint32_t index,uint32_t now) {
+    uint32_t update(uint32_t index,uint32_t now,bool moved) {
         std::lock_guard guard(lock);
-        pads[index]=now;
-        const uint32_t before=held;
-        held=pads[0]|pads[1]|pads[2]|pads[3];
+        pads[index]=now;moves[index]=moved;
+        const uint32_t before=held,rawBefore=rawHeld;
+        rawHeld=pads[0]|pads[1]|pads[2]|pads[3];
+        const bool open=photoOpen(),taking=open && shotStage==shotTiles;
+        touch.update(rawHeld||moves[0]||moves[1]||moves[2]||moves[3],rawHeld&~rawBefore,open);
+        // A long hitch, such as the game loading a kind of weather, is not the end of Photo Mode.
+        if(!open && GetTickCount64()-photoTime>1500) tabOpen=false;
+        const bool wasOpen=open && tabOpen,flying=open && freeCamera.load();
+        const bool steering=flying && !wasOpen; // the buttons work the camera
+        const uint32_t keysBefore=keys;
+        keys=open && !taking?readKeys():0;
+        const uint32_t typed=keys&~keysBefore;
+        if(typed) touch.key();
+        // A runner that turns keys into buttons would press Circle, L1 and so on along with our keys.
+        const auto clock=GetTickCount64();
+        const uint32_t ours=kT|(wasOpen||steering?kBody|kView|kArrows:0)|(wasOpen?kEnter|kBack|kF:0)|((keys&(kAlt|kH))==(kAlt|kH)?uint32_t(kH):0);
+        if(keys&ours) keyTime=clock;
+        const uint32_t newRaw=rawHeld&~rawBefore;
+        if(keyTime && clock-keyTime<150) echo|=newRaw&~(share|options);
+        echo&=rawHeld;
+        uint32_t virtualHeld=keys&kV?share:0;
+        if(wasOpen) virtualHeld|=(keys&kUp?up:0)|(keys&kDown?down:0)|(keys&kLeft?left:0)|(keys&kRight?right_:0)|
+            (keys&kEnter?cross:0)|(keys&kX?square:0)|(keys&kF?triangle:0)|(keys&kBack?circle:0);
+        held=(rawHeld&~echo)|virtualHeld;
+        auto axis=[&](uint32_t plus,uint32_t minus){return float(bool(keys&plus))-float(bool(keys&minus));};
+        keyX=flying?axis(kD,kA):0;keyY=flying?axis(kW,kS):0;
+        keyLift=flying?axis(kSpace,kCtrl):0;
+        fastKey=flying&&keys&kShift;
+        keyLookX=steering?axis(kRight,kLeft)*keyLook:0;keyLookY=steering?axis(kDown,kUp)*keyLook:0;
         const uint32_t pressed=held&~before,released=before&~held;
-        const bool open=photoOpen();
-        if(!open) tabOpen=false;
         // The camera must not move while the tiles are taken: every button is ours, Circle stops.
-        if(open && shotStage==shotTiles) {
-            if(pressed&circle) shotCancel=true;
-            hidden=held;
+        if(taking) {
+            if(pressed&circle || newRaw&circle) shotCancel=true;
+            hidden=rawHeld;
             fovMove=rollMove=0;combined=true;
             return hidden;
         }
-        const bool wasOpen=tabOpen;
-        const uint32_t block=!open?0:wasOpen?l1|r1|face|dpad:held&options?l1|r1|dpad:0;
+        // Square is the stock menu's Restore Default and Delete Light, for a row nobody looks at in free camera.
+        const uint32_t block=!open?0:wasOpen?l1|r1|l3|r3|face|dpad|share|options:steering?l1|r1|l3|r3|dpad|square:held&options?l1|r1|dpad:0;
+        // L3 and R3 together, or Alt and H: the panel. The second of the two is hidden from the game.
+        constexpr uint32_t sticks=l3|r3;
+        const bool both=open && (held&sticks)==sticks;
+        if((both&&!bothSticks) || (typed&(kAlt|kH) && (keys&(kAlt|kH))==(kAlt|kH))) {
+            panelHidden=!panelHidden;panelTime=clock;
+            note("PhotoModeExtended: controls %s",panelHidden?"hidden":"shown");
+        }
+        if(both) bothSticks=true;
         // A hidden press stays hidden until released, so closing the tab with Circle does
         // not also leave Photo Mode.
-        hidden=(hidden|(pressed&block)|(wasOpen?held&block:0))&held;
+        hidden=(hidden|(pressed&(block|(both?sticks:0)))|(wasOpen||steering?held&block&~options:0))&held;
+        stale&=held;
+        const uint32_t live=held&~stale;
 
-        if(pressed&share) switchCamera("Share");
-        if(pressed&options) combined=false;
+        if(pressed&share && !wasOpen) {switchCamera("Share");stale|=held&dpad;}
+        if(pressed&options) {combined=false;placeWanted=true;}
         if(held&options && open && pressed&(l1|r1|dpad)) combined=true;
-        if(released&options && !combined) switchCamera("Options");
-        const bool chord=open && held&options;
-        rollMove=chord?bool(held&right_)-bool(held&left):0;
-        fovMove=chord?bool(held&down)-bool(held&up):0;      // up zooms in
-        if(chord) {
-            if(pressed&r1) {
-                tabOpen=!wasOpen;
-                note("PhotoModeExtended: extra tab %s",wasOpen?"closed":"opened");
-            }
-        } else if(wasOpen) {
-            if(pressed&(l1|r1|circle)) {tabOpen=false;note("PhotoModeExtended: extra tab closed");}
-            steer(pressed);
-            const auto time=GetTickCount64();
-            if(pressed&(left|right_)) repeatAt=time+400;
-            else if(held&(left|right_) && time>=repeatAt && tabRow!=rowLights) {steer(held&(left|right_));repeatAt=time+110;}
-            if(tabRow==rowLights && pressed&cross) lightJob=jobLoad;
-            if(tabRow==rowLights && pressed&square) lightJob=jobSave;
-            if(tabRow==rowPhoto && pressed&cross && shotStage==shotNone) {tabOpen=false;startPhoto();}
+        if(released&options && !combined && wasOpen) showTab(false);
+        if(typed&kT) {
+            showTab(!wasOpen);
+            fovMove=rollMove=0;
+            return hidden|echo;
         }
-        return hidden;
+        const bool chord=open && held&options,view=(chord&&!wasOpen)||steering;
+        const int turn=(view?bool(live&right_)-bool(live&left):0)+(steering?bool(keys&kE)-bool(keys&kQ):0);
+        const int widen=(view?bool(live&down)-bool(live&up):0)+(steering?bool(keys&kC)-bool(keys&kZ):0);
+        rollMove=std::clamp(turn,-1,1);
+        fovMove=std::clamp(widen,-1,1);                     // up zooms in
+        if(steering) clicks|=pressed&sticks;
+        if(steering && !chord) {
+            if(released&clicks&l3 && !bothSticks) {fast=!fast;speedTime=clock;}      // on release: it may become L3+R3
+            if((released&clicks&r3 && !bothSticks) || typed&kX) resetZoom=resetRoll=true;
+            const int faster=bool(pressed&r1||typed&kTwo)-bool(pressed&l1||typed&kOne);
+            if(faster) {flyStep=std::clamp<int>(flyStep+faster,0,int(std::size(flySteps))-1);settingsChanged=true;speedTime=clock;}
+        }
+        clicks&=held;
+        if(!(held&sticks)) bothSticks=false;
+        if(chord && pressed&r1) showTab(!wasOpen);
+        else if(wasOpen && pressed&circle) showTab(false);
+        else if(wasOpen) {
+            // Up and down win over left and right, so that a thumb a little off does not change a value.
+            const uint32_t rows=live&(up|down),now=pressed&(rows?up|down:dpad);
+            repeating&=live;
+            if(now) {steer(now);repeating=now;repeatAt=clock+400;}
+            else if(repeating && clock>=repeatAt && (rows||tabRow!=rowLights)) {steer(repeating);repeatAt=clock+(rows?160:110);}
+            if(tabRow==rowLights && pressed&triangle) lightJob=jobLoad;       // Cross only takes the photo
+            if(tabRow==rowLights && pressed&square) lightJob=jobSave;
+            if(tabRow==rowPhoto && pressed&cross && shotStage==shotNone) {showTab(false);startPhoto();}
+        }
+        return hidden|echo;
     }
 } buttons;
 
@@ -381,7 +604,9 @@ void GAME_CALL padUpdate(uint8_t* pad) {
         memcpy(trigger,pad+padAnalog,8);
         padSeen.store(true,std::memory_order_relaxed);
     }
-    const uint32_t hide=buttons.update(index,connected?get<uint32_t>(pad+padRaw):0);
+    bool moved=trigger[0]>.2f||trigger[1]>.2f;
+    if(connected) for(int i=0;i<4;i++) moved|=std::fabs(get<float>(pad+padSticks+i*4))>.35f;
+    const uint32_t hide=buttons.update(index,connected?get<uint32_t>(pad+padRaw):0,moved);
     leftStick[index]=get<uint64_t>(reinterpret_cast<uint8_t*>(stick));
     triggerPair[index]=get<uint64_t>(reinterpret_cast<uint8_t*>(trigger));
     if(!connected) return;
@@ -395,6 +620,11 @@ void GAME_CALL padUpdate(uint8_t* pad) {
         memcpy(pad+padHeld,&shown,4);
         for(int i=2;i<16;i++) if(hide>>i&1) memset(pad+padAnalog+i*4,0,4);
     }
+    if(const float x=keyLookX,y=keyLookY;x||y) {                         // up is negative, like the stick
+        auto with=[&](size_t at,float key){const float v=get<float>(pad+at);return std::clamp((std::isfinite(v)?v:0)+key,-1.f,1.f);};
+        const float now[]={with(padLook,x),with(padLook+4,y)};
+        memcpy(pad+padLook,now,8);
+    }
     const int look=lookSteps[lookStep];
     if(look!=100 && photoOpen()) for(int i=0;i<2;i++) {
         const float v=std::clamp(get<float>(pad+padLook+i*4)*float(look)/100,-1.f,1.f);
@@ -404,10 +634,16 @@ void GAME_CALL padUpdate(uint8_t* pad) {
 #ifdef _WIN32
 // The game only ever calls padUpdate through this entry of the pad's function table. Whatever is
 // at padFunction, the game's own code or a runner's, still runs first, no matter which of us
-// came first.
+// came first. A runner may also have put its own function into the entry: then that one runs first.
 struct PadSlot {
     static constexpr uint64_t rva=0x65F1CD0;
     bool on=false;
+    void* before=nullptr;                                             // what we found there
+    static bool code(const void* at) {
+        MEMORY_BASIC_INFORMATION m{};
+        return at && VirtualQuery(at,&m,sizeof m) && m.State==MEM_COMMIT &&
+            m.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY) && !(m.Protect&PAGE_GUARD);
+    }
     static bool swap(void* from,void* to) {
         const auto slot=reinterpret_cast<void**>(game+rva);
         DWORD old=0,unused=0;
@@ -417,16 +653,17 @@ struct PadSlot {
         return done;
     }
     vise_status_t install() {
-        const auto stock=game+padFunction;
-        if(get<uint8_t*>(game+rva)!=stock) return VISE_ERR_UNAVAILABLE;
-        padOriginal=reinterpret_cast<PadUpdate>(stock);                // before the first call can arrive
-        if(!swap(stock,reinterpret_cast<void*>(&padUpdate))) return VISE_ERR_UNAVAILABLE;
+        before=get<void*>(game+rva);
+        if(before!=game+padFunction) noteNow("PhotoModeExtended: the runner has its own controller function");
+        if(!code(before)) return VISE_ERR_UNAVAILABLE;
+        padOriginal=reinterpret_cast<PadUpdate>(before);               // before the first call can arrive
+        if(!swap(before,reinterpret_cast<void*>(&padUpdate))) return VISE_ERR_UNAVAILABLE;
         on=true;
         return VISE_OK;
     }
     void remove() {
         if(!on) return;
-        if(!swap(reinterpret_cast<void*>(&padUpdate),game+padFunction))
+        if(!swap(reinterpret_cast<void*>(&padUpdate),before))
             note("PhotoModeExtended: the pad entry was changed by something else and stays");
         on=false;
     }
@@ -444,6 +681,8 @@ Stick readStick() {
         const float amount=(std::min(length,1.f)-deadZone)/(1-deadZone);
         if(amount*amount>out.x*out.x+out.y*out.y) out={s.x/length*amount,s.y/length*amount};
     }
+    // The runner may turn the same keys into the stick, so the larger one counts, not the sum.
+    if(const float x=keyX,y=keyY,length=std::sqrt(x*x+y*y);length>0) out={x/length,y/length};
     return out;
 }
 
@@ -457,11 +696,9 @@ float readLift() {
         sink=std::max(sink,pull(pair.x));
         rise=std::max(rise,pull(pair.y));
     }
-    return rise-sink;
+    return std::clamp(rise-sink+keyLift.load(),-1.f,1.f);
 }
 
-std::atomic<ULONGLONG> photoTime{};      // last update of any Photo Mode camera
-std::atomic<ULONGLONG> guideTime{};      // when the guide was last brought up
 
 // In the frame both cameras hand to the renderer: field of view in degrees.
 constexpr size_t cameraFov=0x70;
@@ -528,6 +765,8 @@ struct Flight {
     LONGLONG last=0;                     // last update of any Photo Mode camera
     LONGLONG lastFree=0;
     float elapsed=0,frame=0;
+    float startFov=0;                    // when free camera went on, for R3
+    float mostStick=0,mostLift=0;bool keyed=false;          // for the log: did any input arrive
     // A camera value we replace. One camera rewrites it every frame, the other keeps what it finds,
     // so it gets its own back before it updates.
     struct Lens {
@@ -541,8 +780,9 @@ struct Flight {
     } fov;
     void lens(uint8_t* camera) {
         const float usual=fov.read(camera,cameraFov),moved=float(fovMove)*fovPerSecond*frame;
-        const float wanted=zoomSetting.update(usual,moved,[&](float,float to) {return std::clamp(to,std::min(usual,5.f),std::max(usual,130.f));});
-        if(moved) {fovShown=wanted;fovTime=GetTickCount64();}
+        const bool back=resetZoom.exchange(false)&&startFov>0;
+        const float wanted=zoomSetting.update(usual,moved,[&](float,float to) {return std::clamp(to,std::min(usual,5.f),std::max(usual,130.f));},back?&startFov:nullptr);
+        if(moved||back) {fovShown=wanted;fovTime=GetTickCount64();}
         fov.write(camera,cameraFov,wanted);
     }
     // Tilts the finished frame around its viewing direction. The camera gets its level axes back
@@ -560,11 +800,12 @@ struct Flight {
             // The game's own roll, except when looking straight up or down, where there is none.
             const Vec own=get<Vec>(c+right),top0=get<Vec>(c+upward);
             if(std::fabs(get<Vec>(c+front).z)<.995f) seen=std::atan2(-own.z,top0.z)*57.29578f;
+            const bool toLevel=resetRoll.exchange(false);const float zero=0;
             const float wanted=rollSetting.update(seen,stopped?0:float(move)*rollPerSecond*frame,[&](float from,float to) {
                 if(from*float(move)<0 && to*float(move)>=0) {stopped=true;return 0.f;}       // level: stays until pressed again
                 return to>180?to-360:to<-180?to+360:to;
-            });
-            if(move) {rollShown=wanted;rollTime=GetTickCount64();}
+            },toLevel?&zero:nullptr);
+            if(move||toLevel) {rollShown=wanted;rollTime=GetTickCount64();}
             const float degrees=wanted-seen;
             if(std::fabs(degrees)<.01f) return;
             camera=c;memcpy(level,c+right,sizeof level);
@@ -577,7 +818,12 @@ struct Flight {
     const LONGLONG frequency=[]{LARGE_INTEGER f;QueryPerformanceFrequency(&f);return f.QuadPart;}();
     float seconds(LONGLONG ticks) const {return float(double(ticks)/double(frequency));}
 
-    void stop() {freeCamera=nullptr;heldCamera=nullptr;}
+    void stop() {freeCamera=nullptr;heldCamera=nullptr;fast=false;}
+    void ended(const char* how) {
+        const Vec d=position+start*-1;
+        note("PhotoModeExtended: free camera %s, ended %.1f m from where it started; most stick %.2f, lift %.2f, keys %s",
+            how,std::sqrt(d.x*d.x+d.y*d.y+d.z*d.z),mostStick,mostLift,keyed?"used":"not used");
+    }
     void before(uint8_t* camera,bool orbit) {
         LARGE_INTEGER time;QueryPerformanceCounter(&time);
         const float gap=seconds(time.QuadPart-last);
@@ -585,7 +831,6 @@ struct Flight {
         photoTime=GetTickCount64();
         if(gap>.5f) {
             handled=toggles;                                  // presses made outside Photo Mode
-            guideTime=photoTime.load();
         }
         if(orbit?gap>.1f && fresh(camera):gap>2) {
             // Photo Mode was just opened, not a hitch: normal lens, extra tab closed.
@@ -596,9 +841,9 @@ struct Flight {
         if(!flying) return;
         const float away=seconds(last-lastFree);
         if(flying!=camera) {
-            if(away>.5f) stop();                              // the flown camera is gone
+            if(away>.5f) {ended("left");stop();}              // the flown camera is gone
         } else if(orbit?away>.1f && fresh(camera):away>2) {
-            stop();                                           // Photo Mode was opened again
+            ended("left");stop();                             // Photo Mode was opened again
         } else {
             elapsed=away;
             lastFree=last;
@@ -612,18 +857,18 @@ struct Flight {
         const unsigned count=toggles;
         const bool pressed=count!=handled;
         handled=count;
-        if(pressed) guideTime=GetTickCount64();
         if(pressed && freeCamera.load()==camera) {
             stop();
             if(orbit) restoreFraming(camera);
-            const Vec d=position+start*-1;
-            note("PhotoModeExtended: free camera off, ended %.1f m from where it started",std::sqrt(d.x*d.x+d.y*d.y+d.z*d.z));
+            ended("off");
             return;
         }
         if(pressed) {
             position=start=readPosition(camera+committed);
             elapsed=0;
             lastFree=last;
+            startFov=get<float>(camera+cameraFov);
+            fast=false;mostStick=mostLift=0;keyed=false;
             if(orbit) {
                 const auto framing=reinterpret_cast<const float*>(camera+usedFraming);
                 heldPan[0]=framing[0];heldPan[1]=framing[1];heldDistance=framing[3];
@@ -635,9 +880,11 @@ struct Flight {
         if(freeCamera.load()!=camera) return;
         memcpy(stock,camera+committed,16);
         const auto in=readStick();
-        const float step=flySteps[flyStep]*std::clamp(elapsed,0.f,.05f);
+        const float lift=readLift(),step=flySteps[flyStep]*(fast||fastKey?fastTimes:1)*std::clamp(elapsed,0.f,.1f);
+        mostStick=std::max(mostStick,std::sqrt(in.x*in.x+in.y*in.y));mostLift=std::max(mostLift,std::fabs(lift));
+        if(keyX||keyY||keyLift) keyed=true;
         auto next=position+get<Vec>(camera+front)*(in.y*step)+get<Vec>(camera+right)*(in.x*step);
-        next.z+=readLift()*step;
+        next.z+=lift*step;
         if(std::isfinite(next.x+next.y+next.z)) position=next;
         writePosition(camera+committed,position);
     }
@@ -759,6 +1006,7 @@ struct Native {
 // there, so the place from the last tick before it is the right one.
 std::mutex placeLock;
 struct {Vec at;float heading;bool known;} place{};                  // the heading is in radians
+std::atomic<ULONGLONG> placeTime{};
 void rememberPlayer() {
     const Native ped(0x6471F11FF69D8A77,{});                              // PLAYER_PED_ID
     if(!ped.ok) return;
@@ -769,7 +1017,7 @@ void rememberPlayer() {
     const float heading=get<float>(reinterpret_cast<const uint8_t*>(facing.c.returns));
     if(!std::isfinite(at.x+at.y+at.z+heading)) return;
     std::lock_guard guard(placeLock);
-    place={at,heading,true};
+    place={at,heading,true};placeTime=GetTickCount64();
 }
 bool playerPlace(Vec& at,float& heading) {
     std::lock_guard guard(placeLock);
@@ -1012,31 +1260,6 @@ void GAME_CALL lightsApply(uint8_t* manager) {
     lightsOriginal(manager);
 }
 
-// Every label on screen is a text object: key at +0x28, resolved once into the text at +0x10.
-// The names and keys of Photo Mode's own labels are in no list we have, so log them.
-using TextResolve=void(GAME_CALL*)(uint8_t* object,const char* text);
-TextResolve textOriginal;
-void GAME_CALL textResolve(uint8_t* object,const char* given) {
-    textOriginal(object,given);
-    const auto text=get<const char*>(object+0x10);
-    if(!text||!*text) return;
-    const bool open=photoOpen();
-    bool found=open;
-    for(int i=0;i<64 && text[i] && !found;i++) found=!_strnicmp(text+i,"zoom",4);
-    if(!found) return;
-    static std::atomic<uint32_t> known[96]{};
-    const auto key=get<uint32_t>(object+0x28);
-    if(!key) return;
-    for(auto& slot:known) {
-        uint32_t empty=0;
-        if(slot.compare_exchange_strong(empty,key)) {
-            note("PhotoModeExtended: label \"%.60s\" key %08X, Photo Mode %s",text,key,open?"open":"closed");
-            return;
-        }
-        if(empty==key) return;
-    }
-}
-
 // Takes the plain photo first, then the zoomed-in tiles, and saves the joined picture.
 constexpr int shotCountdownSeconds=4;
 struct ShotEnd {
@@ -1076,6 +1299,7 @@ bool clearestLens(shot::Window& window,int scale) {
         for(int i=0;i<2;i++) {
             if(!look(lens,views[i],now)) return false;
             gain+=hires::sharper(now,usual[i])/2;
+            shotProgress=shotProgress+.015f;
         }
         note("PhotoModeExtended: lens %.2f %.2f instead of %.2f %.2f: detail %+.3f",lens.aperture,lens.last,own.aperture,own.last,gain);
         if(gain>most) {most=gain;best=lens;}
@@ -1101,16 +1325,27 @@ void takePhoto() {
     stage.begin(float(client.right)/float(client.bottom),scale);
     hires::Image photo;
     auto give=[&](const char* why) {say(shotCancel?"PHOTO CANCELLED":!photoOpen()?"PHOTO STOPPED - PHOTO MODE CLOSED":why);};
+#ifdef _WIN32
+    std::optional<progress::Window> card;                             // the original size takes no time
+    if(scale>1) card.emplace(handle,shotProgress,device==devKeys?L"R":device==devSony?L"O":L"B");
+#endif
     if(!steady(window,photo)) return give("PHOTO FAILED - NO PICTURE FROM THE GAME WINDOW");
-    if(!clearestLens(window,scale)) return give("PHOTO FAILED - THE WINDOW CHANGED");
-    const auto where=hires::aims(scale);
+    shotProgress=.02f;
+    if(scale>1 && !clearestLens(window,scale)) return give("PHOTO FAILED - THE WINDOW CHANGED");
+    const auto where=scale>1?hires::aims(scale):std::vector<hires::Aim>{};     // original size: the plain photo is all
     std::vector<hires::Image> tiles(where.size());
+    const float begun=shotProgress;
     for(size_t i=0;i<where.size();i++) {
+        shotProgress=begun+(.6f-begun)*float(i)/float(where.size());
         stage.look(where[i]);
         if(!steady(window,tiles[i])||tiles[i].w!=photo.w||tiles[i].h!=photo.h) return give("PHOTO FAILED - THE WINDOW CHANGED");
     }
     const float tall=std::tan(stage.fov()*3.14159265f/360),wide=tall*float(client.right)/float(client.bottom);
     stage.end();
+    shotProgress=.6f;
+#ifdef _WIN32
+    card.reset();
+#endif
     shotStage=shotSaving;
     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
     const auto from=GetTickCount64();
@@ -1118,20 +1353,33 @@ void takePhoto() {
     for(size_t i=0;i<tiles.size();i++) {
         const auto m=hires::settle(tiles[i],photo,where[i],wide,tall,scale);
         score+=m.score*m.share;seenPart+=m.share;
+        shotProgress=.6f+.15f*float(i+1)/float(tiles.size());
         note("PhotoModeExtended: photo part %d of %d: match %.2f, detail in %.0f%%, used %.0f%%",int(i)+1,int(tiles.size()),m.score,m.share*100,m.used*100);
     }
     // A plain photo is better than a wrong one.
-    const bool fits=seenPart<.01f*float(tiles.size())||score/seenPart>.3f;
-    auto made=fits?hires::join(tiles,photo,where,wide,tall,scale):std::move(photo);
+    const bool fits=scale==1||seenPart<.01f*float(tiles.size())||score/seenPart>.3f;
+    std::atomic<int> rowsDone{};std::atomic<bool> joined{};
+    const float all=float(photo.h*scale);
+    std::thread watch([&]{while(!joined) {shotProgress=.75f+.15f*float(rowsDone)/all;Sleep(50);}});
+    struct Joining {std::atomic<bool>& joined;std::thread& watch;~Joining() {joined=true;watch.join();}};
+    hires::Image made;
+    {const Joining until{joined,watch};made=fits&&scale>1?hires::join(tiles,photo,where,wide,tall,scale,&rowsDone):std::move(photo);}
+    shotProgress=.95f;
     const auto path=shot::newFile(fits?scale:1);
     if(path.empty()||!shot::writePng(path,made)) return say("PHOTO FAILED - COULD NOT WRITE THE FILE");
     note("PhotoModeExtended: photo %dx%d, field of view %.1f, match %.2f, put together in %.1f s",made.w,made.h,stage.fov(),seenPart>0?score/seenPart:0.f,float(GetTickCount64()-from)/1000);
     char text[96];
     snprintf(text,sizeof text,fits?"PHOTO SAVED  %d X %d":"PARTS DID NOT LINE UP - SAVED AT %d X %d",made.w,made.h);
     say(text);
+    if(!fits) return;
+    shotProgress=1;doneWide=made.w;doneHigh=made.h;shotDone=GetTickCount64();
+#ifdef _WIN32
+    static const auto sound=sting::make();                           // played from here, so it must stay
+    if(!PlaySoundW(reinterpret_cast<LPCWSTR>(sound.data()),nullptr,SND_MEMORY|SND_ASYNC|SND_NODEFAULT)) note("PhotoModeExtended: could not play the sound");
+#endif
 }
 void startPhoto() {
-    shotCancel=false;shotStart=GetTickCount64();shotStage=shotCountdown;
+    shotCancel=false;shotProgress=0;shotDone=0;shotStart=GetTickCount64();shotStage=shotCountdown;
     try {
         std::thread([] {
             try {
@@ -1164,96 +1412,359 @@ struct Pen {
         if(sharp) draw->draw_text_px(draw->ctx,x,y,view(words),px,VISE_TEXT_WEIGHT_BOLD,shade,shade,shade,alpha,align);
         else draw->draw_text(draw->ctx,x,y,view(words),px/16,shade,shade,shade,alpha,align);
     }
-    void outlined(float x,float y,const char* words,float px,int align) const {
-        const float o=2*unit;
-        for(int dx=-1;dx<=1;dx++) for(int dy=-1;dy<=1;dy++) if(dx||dy) text(x+dx*o,y+dy*o,words,px,0,align);
-        text(x,y,words,px,1,align);
-    }
-    // The menu button, as the game draws it next to Cinematic in the camera menu.
-    void menu(float x,float y,float size) const {
-        plate(x,y,size,size);
-        for(int i=-1;i<=1;i++) box(x+size*.26f,y+size*(.5f+i*.17f)-1.5f*unit,size*.48f,3*unit,0,1);
-    }
-    void plate(float x,float y,float w,float h) const {
-        const float o=2*unit;
-        box(x-o,y-o,w+2*o,h+2*o,0,1,h/2+o);
-        box(x,y,w,h,1,1,h/2);
-    }
 };
 
-// The guide fades so that it stays out of screenshots, and comes back on every switch.
-constexpr float guideSeconds=7;
-void drawGuide(Pen pen) {
-    const float age=float(GetTickCount64()-guideTime.load())/1000;
-    pen.alpha=std::clamp(guideSeconds-age,0.f,1.f);
-    if(pen.alpha<=0) return;
-    const float unit=pen.unit,size=38*unit,edge=pen.draw->viewport_width-52*unit;
-    const bool flying=freeCamera.load()!=nullptr;
-    float y=pen.draw->viewport_height*.608f-(flying?5:3)*69*unit;
-    auto label=[&](float x,const char* words) {pen.outlined(x,y+size/2-34*unit*.62f,words,34*unit,VISE_TEXT_ALIGN_RIGHT);};
-    auto button=[&](float right_edge,const char* words,float w) {
-        pen.plate(right_edge-w,y,w,size);
-        pen.text(right_edge-w/2,y+size/2-24*unit*.62f,words,24*unit,0,VISE_TEXT_ALIGN_CENTER);
-    };
-    pen.menu(edge-size,y,size);
-    label(edge-size-14*unit,flying?"ORBIT CAMERA":"FREE CAMERA");
-    for(const auto& [with,words,w]:{std::tuple{"RB","MORE SETTINGS",54.f},{"UP/DOWN","FIELD OF VIEW",128.f},{"LEFT/RIGHT","ROLL",164.f}}) {
-        y+=69*unit;
-        button(edge,with,w*unit);
-        const float x=edge-w*unit-34*unit;
-        pen.outlined(x+17*unit,y+size/2-28*unit*.62f,"+",28*unit,VISE_TEXT_ALIGN_CENTER);
-        pen.menu(x-size,y,size);
-        label(x-size-14*unit,words);
+// Pictures of buttons, drawn from boxes and lines. A row of them is written as words: "MENU + RB".
+// Names of controller buttons are the Xbox ones; the picture follows the device in use.
+struct Color {float r,g,b;};
+struct Glyphs {
+    const Pen& pen;float s;int dev;                                    // s: height
+    Glyphs(const Pen& p,float size,int d):pen(p),s(size),dev(d) {}
+    void line(float x1,float y1,float x2,float y2,Color c,float wide) const {
+        if(pen.draw->draw_line) pen.draw->draw_line(pen.draw->ctx,x1,y1,x2,y2,c.r,c.g,c.b,pen.alpha,wide);
     }
-    if(!flying) return;
-    for(const auto& [with,words]:{std::pair{"RT","ASCEND"},{"LT","DESCEND"}}) {
-        y+=69*unit;
-        button(edge,with,54*unit);
-        label(edge-68*unit,words);
+    void box(float x,float y,float w,float h,Color c,float round=0) const {pen.draw->draw_rect(pen.draw->ctx,x,y,w,h,c.r,c.g,c.b,pen.alpha,round);}
+    void framed(float x,float y,float w,float h,Color c,float round) const {box(x,y,w,h,c,round);}
+    void word(float x,float y,float w,const char* t,Color c,float px) const {
+        if(pen.sharp) pen.draw->draw_text_px(pen.draw->ctx,x+w/2,y+s/2-px*.62f,view(t),px,VISE_TEXT_WEIGHT_BOLD,c.r,c.g,c.b,pen.alpha,VISE_TEXT_ALIGN_CENTER);
+        else pen.draw->draw_text(pen.draw->ctx,x+w/2,y+s/2-px*.62f,view(t),px/16,c.r,c.g,c.b,pen.alpha,VISE_TEXT_ALIGN_CENTER);
+    }
+    static bool is(const std::string& t,std::initializer_list<const char*> of) {return std::any_of(of.begin(),of.end(),[&](const char* o){return t==o;});}
+    // The words on a button; nothing for one that is a picture.
+    std::string name(const std::string& t) const {
+        if(dev==devSony) {
+            if(t=="LB") return "L1";
+            if(t=="RB") return "R1";
+            if(t=="LT") return "L2";
+            if(t=="RT") return "R2";
+            if(t=="LSB") return "L3";
+            if(t=="RSB") return "R3";
+        }
+        if(t=="LSB") return "LS";
+        if(t=="RSB") return "RS";
+        return t;
+    }
+    float width(const std::string& t) const {
+        if(is(t,{"+","/"})) return s*.62f;
+        if(dev==devKeys) return t.size()<2||is(t,{"UP","DOWN","LEFT","RIGHT"})?s:s*.55f+float(t.size())*s*.36f;
+        return is(t,{"LB","RB","LT","RT"})?s*1.3f:s;
+    }
+    void arrow(float x,float y,const std::string& t,Color c) const {   // in a square of side s
+        const float m=x+s/2,n=y+s/2,a=s*.24f,w=s*.1f;
+        const float dx=t=="LEFT"?-1.f:t=="RIGHT"?1.f:0.f,dy=t=="UP"?-1.f:t=="DOWN"?1.f:0.f;
+        line(m-dx*a,n-dy*a,m+dx*a,n+dy*a,c,w);
+        for(float k:{-1.f,1.f}) line(m+dx*a,n+dy*a,m+dy*a*k*.8f+dx*a*.1f,n+dx*a*k*.8f+dy*a*.1f,c,w);
+    }
+    void one(float x,float y,const std::string& t) const {
+        constexpr Color white{1,1,1},black{0,0,0},grey{.45f,.45f,.48f};
+        const float w=width(t),m=x+w/2,n=y+s/2,lw=s*.09f;
+        if(is(t,{"+","/"})) return pen.text(m,n-s*.7f*.62f,t.c_str(),s*.7f,.85f,VISE_TEXT_ALIGN_CENTER);
+        if(dev==devKeys) {                                             // a key cap
+            framed(x,y,w,s,white,s*.16f);
+            if(is(t,{"UP","DOWN","LEFT","RIGHT"})) return arrow(x,y,t,black);
+            return word(x,y,w,t.c_str(),black,s*.58f);
+        }
+        if(t=="DV"||t=="DH") {                                         // D-pad: the arms that count are white
+            const float a=s*.34f;
+            const Color v=t=="DV"?white:grey,h=t=="DH"?white:grey;
+            box(m-a/2,y,a,s,v,s*.06f);box(x,n-a/2,s*.33f,a,h,s*.06f);box(x+s*.67f,n-a/2,s*.33f,a,h,s*.06f);
+            return box(m-a/2,n-a/2,a,a,grey);
+        }
+        if(t=="LS"||t=="RS") {                                         // a stick seen from above
+            framed(x,y,s,s,grey,s/2);box(x+s*.13f,y+s*.13f,s*.74f,s*.74f,white,s*.37f);
+            return word(x,y,s,t=="LS"?"L":"R",black,s*.6f);
+        }
+        if(t=="VIEW"||t=="MENU") {
+            if(dev==devSony) {                                         // Create and Options: small upright buttons
+                const float bw=s*.34f,bh=s*.62f;
+                framed(m-bw/2,y+s*.38f,bw,bh,white,bw/2);
+                if(t=="MENU") for(int i=0;i<3;i++) line(m-s*.2f,y+s*(.04f+i*.1f),m+s*.2f,y+s*(.04f+i*.1f),white,s*.055f);
+                else for(int i=-1;i<=1;i++) line(m+i*s*.13f,y+s*.27f,m+i*s*.24f,y+s*(i?.06f:.0f),white,s*.07f);
+                return;
+            }
+            framed(x,y,s,s,white,s/2);
+            if(t=="MENU") for(int i=-1;i<=1;i++) box(x+s*.26f,n+i*s*.17f-s*.04f,s*.48f,s*.08f,black);
+            else {
+                box(x+s*.24f,y+s*.26f,s*.34f,s*.3f,black);box(x+s*.31f,y+s*.33f,s*.2f,s*.16f,white);
+                box(x+s*.4f,y+s*.42f,s*.36f,s*.32f,white);box(x+s*.43f,y+s*.45f,s*.33f,s*.29f,black);box(x+s*.5f,y+s*.52f,s*.19f,s*.15f,white);
+            }
+            return;
+        }
+        if(is(t,{"A","B","X","Y"})) {
+            framed(x,y,s,s,white,s/2);
+            if(dev==devXbox) return word(x,y,s,t.c_str(),black,s*.6f);
+            const float a=s*.2f;
+            if(t=="A") {line(m-a,n-a,m+a,n+a,black,lw);line(m-a,n+a,m+a,n-a,black,lw);}
+            else if(t=="B") {box(x+s*.24f,y+s*.24f,s*.52f,s*.52f,black,s*.26f);box(x+s*.33f,y+s*.33f,s*.34f,s*.34f,white,s*.17f);}
+            else if(t=="X") {box(m-a,n-a,2*a,2*a,black);box(m-a+lw,n-a+lw,2*(a-lw),2*(a-lw),white);}
+            else {const float top=n-a*1.2f,low=n+a*.8f;
+                line(m,top,m+a*1.15f,low,black,lw);line(m+a*1.15f,low,m-a*1.15f,low,black,lw);line(m-a*1.15f,low,m,top,black,lw);}
+            return;
+        }
+        if(is(t,{"LSB","RSB"})) framed(x,y,s,s,white,s/2);
+        else framed(x,y+s*.05f,w,s*.9f,white,s*.2f);
+        word(x,y,w,name(t).c_str(),black,s*.56f);
+    }
+    template<class F> void each(const char* row,F f) const {
+        for(const char* at=row;*at;) {
+            const char* end=at;while(*end&&*end!=' ') end++;
+            f(std::string(at,end));at=*end?end+1:end;
+        }
+    }
+    float gap() const {return s*.16f;}
+    float length(const char* row) const {float w=-gap();each(row,[&](const std::string& t){w+=width(t)+gap();});return w;}
+    void row(float x,float y,const char* words) const {each(words,[&](const std::string& t){one(x,y,t);x+=width(t)+gap();});}
+};
+
+// The look of the game's own Photo Mode menu, measured from a picture of it: a dark blue sheet, solid
+// at the left and see-through at the right, a white row for the choice, and pink for bars.
+constexpr Color night{.125f,.129f,.172f},pink{.988f,.541f,.702f};
+bool hasCanvas(const vise_draw_api_v1* d) {
+    return d->size>=offsetof(vise_draw_api_v1,destroy_canvas)+sizeof(void*) && d->create_canvas && d->update_canvas && d->draw_canvas && d->destroy_canvas;
+}
+// Solid up to a part of its width, then fading.
+void sheet(const Pen& pen,float x,float y,float w,float h,Color c,float solid,float end,float until) {
+    const auto d=pen.draw;
+    if(d->size>=offsetof(vise_draw_api_v1,draw_rect_gradient)+sizeof(void*) && d->draw_rect_gradient) {
+        x=std::floor(x);y=std::floor(y);w=std::floor(w);h=std::floor(h);  // so that the two halves meet
+        const float cut=std::floor(w*until);
+        d->draw_rect(d->ctx,x,y,cut,h,c.r,c.g,c.b,solid*pen.alpha,0);
+        d->draw_rect_gradient(d->ctx,x+cut,y,w-cut,h,c.r,c.g,c.b,solid*pen.alpha,c.r,c.g,c.b,end*pen.alpha,VISE_GRADIENT_HORIZONTAL);
+    } else d->draw_rect(d->ctx,x,y,w,h,c.r,c.g,c.b,(solid+end)/2*pen.alpha,0);
+}
+void helpBox(const Pen& pen,float x,float y,float w,float h) {sheet(pen,std::floor(x),std::floor(y),w,h,night,.97f,.55f,.42f);}
+// "FLY SPEED  6 M/S" as "Fly speed  6 m/s".
+std::string gentle(const char* words) {
+    std::string out(words);
+    bool first=true;
+    for(char& c:out) if(c>='A'&&c<='Z') {if(!first) c=char(c-'A'+'a');first=false;}
+    return out;
+}
+void put(const Pen& pen,float x,float y,const char* words,float px,int align,float shade=.92f,int weight=VISE_TEXT_WEIGHT_REGULAR) {
+    if(pen.sharp) pen.draw->draw_text_px(pen.draw->ctx,x,y,view(words),px,weight,shade,shade,shade,pen.alpha,align);
+    else pen.draw->draw_text(pen.draw->ctx,x,y,view(words),px/16,shade,shade,shade,pen.alpha,align);
+}
+float wide(const Pen& pen,const char* words,float px) {
+    float w=0,h=0;
+    if(pen.sharp && pen.draw->measure_text_px) pen.draw->measure_text_px(pen.draw->ctx,view(words),px,VISE_TEXT_WEIGHT_REGULAR,&w,&h);
+    return w>0?w:float(strlen(words))*px*.5f;
+}
+// One line in a box of its own, in the middle of the screen: words, and buttons as "#MENU + RB".
+void lineBox(const Pen& pen,float y,const std::vector<std::string>& parts) {
+    const float u=pen.unit,px=28*u,space=14*u;
+    const Glyphs glyphs(pen,36*u,device);
+    auto size=[&](const std::string& p){return p[0]=='#'?glyphs.length(p.c_str()+1):wide(pen,p.c_str(),px);};
+    float w=52*u-space;for(const auto& p:parts) w+=size(p)+space;
+    float x=(pen.draw->viewport_width-w)/2;
+    helpBox(pen,x,y,w,60*u);x+=26*u;
+    for(const auto& p:parts) {
+        if(p[0]=='#') glyphs.row(x,y+12*u,p.c_str()+1);
+        else put(pen,x,y+13*u,p.c_str(),px,VISE_TEXT_ALIGN_LEFT);
+        x+=size(p)+space;
     }
 }
+// The photo being put together, and done. While its parts are taken, progress.h shows the same card.
+void drawCard(Pen pen,bool done) {
+    static float shown=0;
+    const float target=shotProgress;
+    shown=target<shown?target:shown+(target-shown)*.08f;if(done) shown=1;
+    if(done) pen.alpha=std::clamp((6000-float(GetTickCount64()-shotDone.load()))/600,0.f,1.f);
+    const float u=pen.unit,w=600*u,h=172*u,x=(pen.draw->viewport_width-w)/2,y=(pen.draw->viewport_height-h)/2,in=28*u;
+    helpBox(pen,x,y,w,h);
+    char text[48];
+    if(done) snprintf(text,sizeof text,"%d x %d",doneWide.load(),doneHigh.load());
+    else snprintf(text,sizeof text,"%.0f%%",shown*100);
+    put(pen,x+in,y+22*u,done?"RENDERING DONE":"RENDERING PHOTO",28*u,VISE_TEXT_ALIGN_LEFT,.98f,VISE_TEXT_WEIGHT_BOLD);
+    put(pen,x+w-in,y+22*u,text,28*u,VISE_TEXT_ALIGN_RIGHT,.98f,VISE_TEXT_WEIGHT_BOLD);
+    const Glyphs shapes(pen,1,devKeys);
+    const float by=y+72*u,bh=14*u,bw=w-2*in,knob=5*u,at=x+in+(bw-knob)*shown;
+    pen.box(x+in,by,bw,bh,.98f,.27f);shapes.box(x+in,by,bw*shown,bh,pink);
+    shapes.box(at-2*u,by-5*u,knob+4*u,bh+10*u,night);shapes.box(at,by-3*u,knob,bh+6*u,pink);
+    put(pen,x+in,y+112*u,done?"Saved in Pictures\\Photo Mode Recontinued":"Putting the parts together",23*u,VISE_TEXT_ALIGN_LEFT);
+}
+#ifndef _WIN32
+constexpr float logoShape=800.f/169;
+#endif
+void drawLogo(const Pen& pen,float x,float y,float w) {
+#ifdef _WIN32
+    static uint32_t id=0;static ULONGLONG tried=0;                      // only the overlay's thread comes here
+    const auto d=pen.draw;
+    if(hasCanvas(d)) {
+        if(!id && (!tried || GetTickCount64()-tried>2000)) {
+            tried=GetTickCount64();
+            try {
+                std::vector<uint8_t> pixels;int pw=0,ph=0;
+                if(shot::readPng(logoPng,sizeof logoPng,pixels,pw,ph) && (id=d->create_canvas(d->ctx,uint32_t(pw),uint32_t(ph)))!=0
+                    && !d->update_canvas(d->ctx,id,pixels.data(),pixels.size(),uint32_t(pw)*4)) {d->destroy_canvas(d->ctx,id);id=0;}
+            } catch(const std::exception&) {}
+        }
+        if(id && d->draw_canvas(d->ctx,id,x,y,w,w/logoShape,1,1,1,pen.alpha)) return;
+    }
+#endif
+    put(pen,x+8*pen.unit,y+w/logoShape*.3f,"Photo Mode Recontinued",w*.075f,VISE_TEXT_ALIGN_LEFT,1,VISE_TEXT_WEIGHT_BOLD);
+}
 
+// The controls: always there while Photo Mode is open, until the player hides them.
+struct Hint {const char* words;const char* pad;const char* key;const char* below[2]={};};
+constexpr const char* moreWords="Change weather and time, render up to 4K and more";
+constexpr Hint hideHint{"Hide these controls","LSB + RSB","ALT + H"};
+void drawPanel(Pen pen) {
+    const float u=pen.unit,edge=pen.draw->viewport_width-36*u,top=36*u;
+    const int dev=device;
+    if(panelHidden) {
+        const float age=float(GetTickCount64()-panelTime.load())/1000;
+        pen.alpha=std::clamp(4-age,0.f,1.f);
+        if(pen.alpha<=0) return;
+        const Glyphs glyphs(pen,34*u,dev);
+        const char* with=dev==devKeys?hideHint.key:hideHint.pad;
+        const float w=glyphs.length(with)+wide(pen,"Show controls",26*u)+66*u;
+        helpBox(pen,edge-w,top,w,62*u);
+        glyphs.row(edge-w+24*u,top+14*u,with);
+        return put(pen,edge-24*u,top+15*u,"Show controls",26*u,VISE_TEXT_ALIGN_RIGHT);
+    }
+    static constexpr Hint orbit[]={{"Use Photo Mode Recontinued controls","VIEW","V",{"The in-game Photo Mode menu will be disabled,","but all GTA 6 Photo Mode effects still apply."}},
+        {"More settings","MENU + RB","T",{moreWords}},hideHint};
+    static constexpr Hint fly[]={{"Use GTA 6 Photo Mode controls","VIEW","V",{"Turns the in-game Photo Mode menu back on."}},{"Move","LS","W A S D"},{"Look","RS","UP DOWN LEFT RIGHT"},{"Up / down","RT / LT","SPACE / CTRL"},
+        {"Fast","LSB","SHIFT"},{"Fly speed","LB / RB","1 / 2"},{"Zoom","DV","Z / C"},{"Roll","DH","Q / E"},{"Reset zoom and roll","RSB","X"},
+        {"More settings","MENU + RB","T",{moreWords}},hideHint};
+    const bool flying=freeCamera.load();
+    const Hint* rows=flying?fly:orbit;const int count=int(flying?std::size(fly):std::size(orbit));
+    // The logo at the top left, a faint line under it, some room, and the controls.
+    const float w=620*u,x=edge-w,logoWide=440*u,logoHigh=logoWide/logoShape,first=20*u+logoHigh+72*u,step=48*u,small=28*u;
+    float high=first+14*u;
+    for(int i=0;i<count;i++) {high+=step;for(auto t:rows[i].below) high+=t?small:0;if(rows[i].below[0]) high+=12*u;}
+    helpBox(pen,x,top,w,high);
+    if(tabOpen) pen.alpha=.45f;                                        // the buttons are the other box's for now
+    {
+        const Glyphs glyphs(pen,34*u,dev);
+        float y=top+first;
+        for(int i=0;i<count;i++) {
+            const char* with=dev==devKeys?rows[i].key:rows[i].pad;
+            glyphs.row(edge-28*u-glyphs.length(with),y,with);
+            put(pen,x+28*u,y+34*u/2-26*u*.62f,rows[i].words,26*u,VISE_TEXT_ALIGN_LEFT);
+            y+=step;
+            for(auto t:rows[i].below) if(t) {put(pen,x+28*u,y-9*u,t,22*u,VISE_TEXT_ALIGN_LEFT,.72f);y+=small;}
+            if(rows[i].below[0]) y+=12*u;
+        }
+    }
+    pen.alpha=1;
+    drawLogo(pen,x+16*u,top+20*u,logoWide);
+    const float under=top+20*u+logoHigh+4*u;
+    pen.alpha=.42f;
+    put(pen,x+30*u,under,"by mhsndphlvii",20*u,VISE_TEXT_ALIGN_LEFT,1);
+    put(pen,x+30*u+wide(pen,"by mhsndphlvii",20*u)+16*u,under,PME_VERSION,20*u,VISE_TEXT_ALIGN_LEFT,1);
+    pen.alpha=1;
+    const char* state=!flying?"GTA 6 controls":fast||fastKey?"Flying fast":"Flying";
+    put(pen,edge-28*u,under-2*u,state,22*u,VISE_TEXT_ALIGN_RIGHT,1,VISE_TEXT_WEIGHT_BOLD);
+}
+
+// Said once after switching to the free camera.
+void drawSwitched(const Pen& pen) {
+    const float u=pen.unit,w=800*u,x=(pen.draw->viewport_width-w)/2,y=pen.draw->viewport_height*.14f,in=28*u;
+    helpBox(pen,x,y,w,196*u);
+    put(pen,x+in,y+18*u,"Using Photo Mode Recontinued controls",28*u,VISE_TEXT_ALIGN_LEFT,.98f,VISE_TEXT_WEIGHT_BOLD);
+    put(pen,x+in,y+60*u,"The in-game Photo Mode menu is disabled,",24*u,VISE_TEXT_ALIGN_LEFT);
+    put(pen,x+in,y+91*u,"but all GTA 6 Photo Mode effects still apply.",24*u,VISE_TEXT_ALIGN_LEFT);
+    const Glyphs glyphs(pen,34*u,device);
+    const char* with=device==devKeys?"V":"VIEW";
+    glyphs.row(x+in,y+142*u,with);
+    put(pen,x+in+glyphs.length(with)+12*u,y+144*u,"Back to GTA 6 Photo Mode controls",24*u,VISE_TEXT_ALIGN_LEFT);
+}
+// A small line drawing for each row of More settings, in the colour of its words.
+void drawIcon(const Pen& pen,float x,float y,float s,int row,float shade) {
+    const Glyphs g(pen,s,devKeys);const Color c{shade,shade,shade};const float w=s*.085f;
+    auto line=[&](float x1,float y1,float x2,float y2){g.line(x+x1*s,y+y1*s,x+x2*s,y+y2*s,c,w);};
+    auto dot=[&](float cx,float cy,float r){g.box(x+(cx-r)*s,y+(cy-r)*s,2*r*s,2*r*s,c,r*s);};
+    // Part of an ellipse, in degrees; 0 is right and 90 is down.
+    auto arc=[&](float cx,float cy,float rx,float ry,float from,float to) {
+        const int n=std::max(4,int((to-from)/18));
+        for(int i=0;i<n;i++) {
+            const float step=(to-from)/float(n),a=(from+step*(float(i)-.06f))/57.29578f,b=(from+step*(float(i)+1.06f))/57.29578f;
+            line(cx+rx*std::cos(a),cy+ry*std::sin(a),cx+rx*std::cos(b),cy+ry*std::sin(b));
+        }
+    };
+    switch(row) {
+        case rowLights:                                                // a light bulb
+            arc(.5f,.37f,.29f,.29f,125,415);line(.335f,.6f,.36f,.72f);line(.665f,.6f,.64f,.72f);
+            line(.34f,.74f,.66f,.74f);line(.4f,.9f,.6f,.9f);break;
+        case rowLook:                                                  // an eye
+            arc(.5f,.78f,.54f,.54f,212,328);arc(.5f,.22f,.54f,.54f,32,148);dot(.5f,.5f,.14f);break;
+        case rowFly:                                                   // a paper plane
+            line(.07f,.47f,.93f,.09f);line(.93f,.09f,.63f,.91f);line(.63f,.91f,.43f,.59f);line(.43f,.59f,.07f,.47f);line(.43f,.59f,.93f,.09f);break;
+        case rowTime:arc(.5f,.5f,.41f,.41f,0,360);line(.5f,.24f,.5f,.54f);line(.48f,.52f,.69f,.63f);break;
+        case rowWeather:                                               // the sun behind a cloud
+            arc(.36f,.35f,.17f,.17f,140,335);line(.36f,.02f,.36f,.1f);line(.03f,.35f,.11f,.35f);line(.13f,.12f,.185f,.175f);line(.59f,.12f,.535f,.175f);
+            dot(.3f,.72f,.17f);dot(.56f,.6f,.23f);dot(.8f,.73f,.16f);g.box(x+.3f*s,y+.7f*s,.5f*s,.19f*s,c);break;
+        case rowWet:                                                   // a drop
+            arc(.5f,.63f,.29f,.29f,-28,208);line(.5f,.06f,.756f,.5f);line(.5f,.06f,.244f,.5f);break;
+        case rowWorld:                                                 // a globe
+            arc(.5f,.5f,.41f,.41f,0,360);arc(.5f,.5f,.18f,.41f,0,360);line(.1f,.5f,.9f,.5f);break;
+        case rowPhoto:                                                 // a camera
+            line(.05f,.27f,.33f,.27f);line(.33f,.29f,.4f,.13f);line(.38f,.13f,.62f,.13f);line(.6f,.13f,.67f,.29f);line(.67f,.27f,.95f,.27f);
+            line(.95f,.23f,.95f,.87f);line(.99f,.85f,.01f,.85f);line(.05f,.87f,.05f,.23f);arc(.5f,.55f,.17f,.17f,0,360);break;
+    }
+}
 void drawTab(Pen pen) {
-    const float u=pen.unit,w=760*u,x=pen.draw->viewport_width/2-w/2,h=(92+rowCount*62+86)*u,y=pen.draw->viewport_height*.94f-h;
-    pen.box(x,y,w,h,.04f,.9f,10*u);
-    // Tab strip: L1, sliders icon and name, R1.
-    pen.box(x,y,w,74*u,.12f,.95f,10*u);
-    for(int side=0;side<2;side++) {
-        const float bx=side?x+w-80*u:x+22*u;
-        pen.plate(bx,y+19*u,58*u,36*u);
-        pen.text(bx+29*u,y+22*u,side?"RB":"LB",22*u,0,VISE_TEXT_ALIGN_CENTER);
-    }
-    const float ix=x+w/2-116*u;
-    for(int i=0;i<3;i++) {
-        const float ly=y+(25+i*12)*u;
-        pen.box(ix,ly,34*u,3*u,1,1);
-        pen.box(ix+(i==1?6:20)*u,ly-3.5f*u,10*u,10*u,1,1,5*u);
-    }
-    pen.text(ix+50*u,y+20*u,"EXTENDED",30*u,1,VISE_TEXT_ALIGN_LEFT);
+    const float u=pen.unit,w=860*u,x=pen.draw->viewport_width/2-w/2,h=(84+rowCount*56+14+124)*u,y=pen.draw->viewport_height*.94f-h;
+    helpBox(pen,x,y,w,h);
+    const int dev=device;const bool typing=dev==devKeys;
+    const Glyphs glyphs(pen,34*u,dev);
+    put(pen,x+30*u,y+22*u,"MORE SETTINGS",32*u,VISE_TEXT_ALIGN_LEFT,1,VISE_TEXT_WEIGHT_BOLD);
+    put(pen,x+30*u+wide(pen,"MORE SETTINGS",32*u)*1.1f+12*u,y+31*u,moreWords,22*u,VISE_TEXT_ALIGN_LEFT,.75f);
 
     char values[rowCount][48];
     const int slot=presetSlot,count=presetCounts[slot];
-    if(count) snprintf(values[rowLights],48,"%d  (%d LIGHT%s)",slot+1,count,count==1?"":"S");
-    else snprintf(values[rowLights],48,"%d  (EMPTY)",slot+1);
+    if(count) snprintf(values[rowLights],48,"%d  (%d light%s)",slot+1,count,count==1?"":"s");
+    else snprintf(values[rowLights],48,"%d  (empty)",slot+1);
     snprintf(values[rowLook],48,"%d%%",lookSteps[lookStep]);
-    snprintf(values[rowFly],48,"%g M/S",flySteps[flyStep]);
+    snprintf(values[rowFly],48,"%g m/s",flySteps[flyStep]);
     const int scale=shotScale;
-    snprintf(values[rowPhoto],48,"%dX  (%d X %d)",scale,int(pen.draw->viewport_width)*scale,int(pen.draw->viewport_height)*scale);
-    constexpr const char* names[rowCount]={"LIGHT PRESET","LOOK SENSITIVITY","FLY SPEED","HIGH-RES PHOTO"};
+    char times[12]="Original";if(scale>1) snprintf(times,sizeof times,"%dx",scale);
+    snprintf(values[rowPhoto],48,"%s  (%d x %d)",times,int(pen.draw->viewport_width)*scale,int(pen.draw->viewport_height)*scale);
+    const int clock=timeWant,own=ownMinutes;
+    if(clock>=0) snprintf(values[rowTime],48,"%02d:%02d",clock/2,clock%2*30);
+    else if(own>=0) snprintf(values[rowTime],48,"As in the game  (%02d:%02d)",own/60,own%60);
+    else snprintf(values[rowTime],48,"Not available");
+    const bool anyWeather=std::any_of(std::begin(weatherHash),std::end(weatherHash),[](const auto& h){return h!=0;});
+    snprintf(values[rowWeather],48,"%s",anyWeather?weathers[weatherWant].words:"Not available");
+    for(int i=0;i<rowCount;i++) if(announced(i)) snprintf(values[i],48,"Coming soon");
+    constexpr const char* names[rowCount]={"Light preset","Look sensitivity","Fly speed","Time of day","Weather","Wet ground and puddles","Moving world, frozen player","Render photo"};
     const int chosen=tabRow;
     for(int i=0;i<rowCount;i++) {
-        const float ry=y+(88+i*62)*u,shade=i==chosen?0.f:1.f;
-        if(i==chosen) pen.box(x+14*u,ry,w-28*u,54*u,1,.95f,6*u);
-        pen.text(x+34*u,ry+9*u,names[i],28*u,shade,VISE_TEXT_ALIGN_LEFT);
+        const bool photo=i==rowPhoto;                                  // stands out, chosen or not
+        const float ry=y+(84+i*56+(photo?14:0))*u,shade=photo?1.f:i==chosen?.13f:announced(i)?.6f:.92f;
+        const int weight=i==chosen||photo?VISE_TEXT_WEIGHT_BOLD:VISE_TEXT_WEIGHT_REGULAR;
+        if(photo) {
+            sheet(pen,x+14*u,ry,w-28*u,54*u,{.93f,.13f,.48f},i==chosen?1.f:.5f,i==chosen?.85f:.3f,.52f);   // the logo's pink
+            if(i==chosen) for(float edge:{ry,ry+51*u}) pen.box(x+14*u,edge,w-28*u,3*u,1,.95f);
+        } else if(i==chosen) sheet(pen,x+14*u,ry,w-28*u,54*u,{.976f,.976f,.98f},1,.5f,.52f);     // white, with dark words
+        else if(i+1<rowPhoto && i+1!=chosen) pen.box(x+14*u,ry+54*u,w-28*u,2*u,1,.17f);
+        drawIcon(pen,x+30*u,ry+(54-32)/2*u,32*u,i,shade);
+        put(pen,x+80*u,ry+9*u,names[i],27*u,VISE_TEXT_ALIGN_LEFT,shade,weight);
         char shown[60];snprintf(shown,sizeof shown,i==chosen?"<  %s  >":"%s",values[i]);
-        pen.text(x+w-34*u,ry+9*u,shown,28*u,shade,VISE_TEXT_ALIGN_RIGHT);
+        put(pen,x+w-30*u,ry+9*u,shown,27*u,VISE_TEXT_ALIGN_RIGHT,shade,weight);
     }
+    constexpr const char* about[rowCount]={"Keeps the lights you placed, to use them again.","How fast the view turns.","How fast the free camera flies.",
+        "Only in Photo Mode. The game's own time comes back after it.","Only in Photo Mode. The game's own weather comes back after it.",
+        "","","Saves the photo at the game's own size, or 2 or 4 times that."};
+    put(pen,x+30*u,y+h-108*u,about[chosen],25*u,VISE_TEXT_ALIGN_LEFT);
     std::string line;
     {std::lock_guard guard(messageLock);if(messageTime && GetTickCount64()-messageTime<4000) line=message;}
-    if(line.empty()) line=chosen==rowLights?"A / CROSS  LOAD      X / SQUARE  SAVE      B / CIRCLE  BACK":
-        chosen==rowPhoto?"A / CROSS  TAKE PHOTO      LEFT / RIGHT  SIZE      B / CIRCLE  BACK":
-        "LEFT / RIGHT  CHANGE      B / CIRCLE  BACK";
-    pen.text(x+w/2,y+h-56*u,line.c_str(),24*u,.8f,VISE_TEXT_ALIGN_CENTER);
+    if((timeWant!=timeIs||weatherWant!=weatherIs||wetWant!=wetIs) && GetTickCount64()-skyAsked>3000) line="THE GAME HAS NOT CHANGED IT YET";
+    if(line.starts_with("PHOTO SAVED")) line.clear();                  // the card says so
+    if(!line.empty()) return put(pen,x+30*u,y+h-56*u,gentle(line.c_str()).c_str(),24*u,VISE_TEXT_ALIGN_LEFT);
+    const char* yes=typing?"ENTER":"A";const char* load=typing?"F":"Y";const char* no=typing?"T":"B";const char* sides=typing?"LEFT RIGHT":"DH";
+    std::vector<std::pair<const char*,const char*>> hints;
+    if(chosen==rowLights) hints={{load,"Load"},{"X","Save"},{no,"Back"}};
+    else if(chosen==rowPhoto) hints={{sides,"Resolution"},{yes,"Render"},{no,"Back"}};
+    else hints={{sides,"Change"},{no,"Back"}};
+    float hx=x+30*u;
+    for(const auto& [with,words]:hints) {
+        glyphs.row(hx,y+h-60*u,with);
+        hx+=glyphs.length(with)+12*u;
+        put(pen,hx,y+h-58*u,words,25*u,VISE_TEXT_ALIGN_LEFT);
+        hx+=wide(pen,words,25*u)+38*u;
+    }
 }
 
 void VISE_CALL drawHud(void*,const vise_draw_api_v1* draw) {
@@ -1261,33 +1772,222 @@ void VISE_CALL drawHud(void*,const vise_draw_api_v1* draw) {
     const Pen pen(draw);
     const int taking=shotStage;
     if(taking==shotTiles) return;                                     // this would be in the picture
-    auto notice=[&](const char* words) {pen.outlined(draw->viewport_width/2,draw->viewport_height*.14f,words,34*pen.unit,VISE_TEXT_ALIGN_CENTER);};
+    auto notice=[&](const std::string& words) {lineBox(pen,draw->viewport_height*.14f,{words});};
     if(taking==shotCountdown) {
         const int wait=std::max(1,shotCountdownSeconds-int((GetTickCount64()-shotStart)/1000));
-        char text[80];snprintf(text,sizeof text,"HIDE THE MENU WITH Y / TRIANGLE  -  PHOTO IN %d",wait);
-        return notice(text);
+        return lineBox(pen,draw->viewport_height*.14f,{"Hide the game's menu with",device==devKeys?"#F":"#Y","Photo in "+std::to_string(wait)});
     }
-    if(taking==shotSaving) notice("SAVING PHOTO...");
+    drawPanel(pen);
+    static bool wasFlying=false;static ULONGLONG flew=0;                // only the overlay's thread comes here
+    if(const bool now=freeCamera;now!=wasFlying) {wasFlying=now;flew=now?GetTickCount64():0;}
+    if(panelHidden && panelTime.load()>=flew) flew=0;                    // hiding the controls clears the screen
+    const auto finished=shotDone.load();
+    if(taking==shotSaving) drawCard(pen,false);
+    else if(finished && GetTickCount64()-finished<6000) drawCard(pen,true);
+    else if(!tabOpen && flew && GetTickCount64()-flew<8000)             // why the game's menu does not answer now
+        drawSwitched(pen);
     else if(!tabOpen) {
         std::lock_guard guard(messageLock);
-        if(messageTime && GetTickCount64()-messageTime<5000 && message.starts_with("P")) notice(message.c_str());
+        if(messageTime && GetTickCount64()-messageTime<5000 && message.starts_with("P")) notice(gentle(message.c_str()));
     }
     if(tabOpen) drawTab(pen);
-    else drawGuide(pen);
+    auto badge=[&](const char* words,float at) {lineBox(pen,draw->viewport_height*at,{gentle(words)});};    // a number that is changing
     if(const auto time=rollTime.load();time && !tabOpen && GetTickCount64()-time<1500) {
         char text[40];snprintf(text,sizeof text,"ROLL  %.0f",rollShown.load()+0.f);
-        pen.outlined(draw->viewport_width/2,draw->viewport_height*.095f,text,34*pen.unit,VISE_TEXT_ALIGN_CENTER);
+        badge(text,.082f);
+    }
+    if(const auto time=speedTime.load();time && !tabOpen && GetTickCount64()-time<1500) {
+        char text[48];snprintf(text,sizeof text,"FLY SPEED  %g M/S%s",flySteps[flyStep]*(fast?fastTimes:1),fast?"  (FAST)":"");
+        badge(text,.139f);
     }
     if(const auto time=fovTime.load();time && GetTickCount64()-time<1500) {
         char text[40];snprintf(text,sizeof text,"FIELD OF VIEW  %.0f",fovShown.load());
-        pen.outlined(draw->viewport_width/2,draw->viewport_height*.06f,text,34*pen.unit,VISE_TEXT_ALIGN_CENTER);
+        badge(text,.025f);
     }
 }
 
+// Time and weather. The world stays as still as Photo Mode wants it: only the clock and the
+// kind of weather are set, and both are put back afterwards. No ticks run in Photo Mode, so natives
+// do not work there: these are the functions behind SET_CLOCK_TIME and SET_CURR_WEATHER_STATE,
+// called with the lock the natives take.
+constexpr uint64_t skyBlend=0xAB46150,skyTypes=0xAB46190,skyFrozen=0xAB461D0,skyForced=0xAB461E8,skyWet=0xAB46220,wetForced=0xAB46410,wetPile=0x876F944,wetLimit=0xAB49F88,skyRain=0xAB46200,rainLine=0x876F91C,rainFade=0x876F934,skyClock=0xAB5CDD0;
+constexpr uint64_t clockSet=0x3CDE5E0,weatherSet=0x2370DB0,weatherFind=0x1CD5210;
+constexpr uint8_t clockBytes[]={0x56,0x57,0x53,0x48,0x83,0xEC,0x20,0x45,0x84,0xC9,0x74,0x13,0x89,0xCE,0x89,0xD7};
+constexpr uint8_t skyBytes[]={0x89,0x0D,0x32,0x54,0x7D,0x08,0x89,0x15,0x30,0x54,0x7D,0x08};   // of weatherSet, writes skyForced
+struct {
+    bool known=false,weather=false;int hours,minutes,seconds;
+    uint8_t blend[4],types[12],frozen[1],forced[16],wet[24],force[8],pile[4],rain[12],line[4],fade[8];
+    template<class F> void each(F&& f) {f(skyBlend,blend);f(skyTypes,types);f(skyFrozen,frozen);f(skyForced,forced);f(skyRain,rain);}
+    template<class F> void eachWet(F&& f) {f(skyWet,wet);f(wetForced,force);f(wetPile,pile);f(rainLine,line);f(rainFade,fade);}
+} ownSky;
+// The game's own search, other names included. Some names lead to a kind it does not have: no.
+int weatherKind(uint32_t hash) {
+    const auto count=get<uint32_t>(game+0xAB45E80);
+    if(!hash||!count||count>4096||!get<void*>(game+0xAB45EB8)) return -1;
+    const int kind=reinterpret_cast<int(GAME_CALL*)(uint32_t)>(game+weatherFind)(hash);
+    return kind>=0 && uint32_t(kind)<count?kind:-1;
+}
+// How cloudy, rainy and snowy a kind of weather is. The game takes these over in the update that stands
+// still in Photo Mode (and its rain from moving clouds), so that Rain was only fog there.
+struct Rain {float level[3];};
+Rain rainOf(int kind,float least) {
+    Rain r;memcpy(&r,ownSky.rain,sizeof r);
+    if(const auto data=get<const uint8_t*>(get<const uint8_t*>(game+0xAB45EB8)+kind*0x38+0x28)) {
+        memcpy(r.level,data+4,4);memcpy(r.level+1,data+24,8);
+        for(auto& v:r.level) if(!(v>=0&&v<=1)) v=std::clamp(std::isfinite(v)?v:0.f,0.f,1.f);
+    }
+    r.level[1]=std::max(r.level[1],least);
+    return r;
+}
+// The weather's own update stands still in Photo Mode, and with it how wet the ground is. This is
+// its step for the ground and then the puddles: with both levels forced it only sets them.
+constexpr uint64_t wetUpdate=0xD74BF0;
+constexpr uint8_t wetBytes[]={0x48,0x81,0xEC,0x88,0x00,0x00,0x00,0xC5,0x78,0x29,0x5C,0x24,0x70};
+// The picture also takes three values that only follow real rain over game time, which stands still too:
+// the water that has piled up (wetPile, +0.2 a second in rain), how dry the ground is (skyWet+20, falls
+// in rain) and the most puddles this weather allows (wetLimit). Held every frame, so any weather does.
+struct {float own=0,set=-1;} wetTop;
+void ownLimit() {
+    if(wetTop.set>=0 && get<float>(game+wetLimit)==wetTop.set) memcpy(game+wetLimit,&wetTop.own,4);
+    wetTop.set=-1;
+}
+void holdWet(float level) {
+    memcpy(game+wetPile,&level,4);
+    // Wet ground is drawn as wet for as long as it rains at least this much: at 0 it needs no rain.
+    float line=0;if(level<=0) memcpy(&line,ownSky.line,4);memcpy(game+rainLine,&line,4);
+    // Out in the rain lately, for the world and for where the player is: -1 is never, 1 is two seconds of it.
+    // It rises and falls over game time, so in Photo Mode it stayed at -1 and all the rest was not drawn.
+    const float lately=level>0?1.f:-1.f,fade[]={lately,lately};memcpy(game+rainFade,fade,sizeof fade);
+    float dry;memcpy(&dry,ownSky.wet+20,4);dry=std::min(dry,1-level);memcpy(game+skyWet+20,&dry,4);
+    if(const float top=get<float>(game+wetLimit);top<level) {wetTop={top,level};memcpy(game+wetLimit,&level,4);}
+}
+void setWet(float level) {
+    const ScriptLock lock;
+    ownLimit();
+    const float both[]={level,level};memcpy(game+wetForced,both,sizeof both);
+    reinterpret_cast<void(GAME_CALL*)()>(game+wetUpdate)();
+    memcpy(game+skyWet+16,&level,4);                                  // forcing puddles leaves out the level the picture uses
+}
+void ownWet() {
+    const ScriptLock lock;
+    ownLimit();
+    ownSky.eachWet([](uint64_t at,auto& bytes){memcpy(game+at,bytes,sizeof bytes);});
+}
+// For the log: what the weathering pass of the picture has been given.
+void noteWet(const char* when) {
+    float buffer[3]={-1,-1,-1};
+    if(const auto at=get<const uint8_t*>(game+0x91884F8)) {memcpy(buffer,at+320,8);memcpy(buffer+2,at+452,4);}
+    note("PhotoModeExtended: %s: wet %.2f, puddles %.2f of %.2f, water %.2f, dryness %.2f, rain %.2f (line %.3f), clouds %.2f; drawn puddles %.2f (%.2f, of %.2f), pass %d %d, indoors %d %d, still %d, stage %d, fades %.2f %.2f",when,
+        get<float>(game+skyWet+8),get<float>(game+skyWet+16),get<float>(game+wetLimit),get<float>(game+wetPile),get<float>(game+skyWet+20),get<float>(game+skyRain+4),get<float>(game+rainLine),get<float>(game+skyRain),
+        buffer[0],buffer[1],buffer[2],get<uint8_t>(game+0x876F840),get<uint8_t>(game+0x876F8C8),get<uint8_t>(game+0x876F94D),get<uint8_t>(game+0x876F94E),get<uint8_t>(game+0x876F94C),get<int>(game+0x876F93C),
+        get<float>(game+0x876F954),get<float>(game+0x876F958));
+    // Everything else that pass reads, to hold against the same lines from real rain.
+    auto list=[&](const char* name,uint64_t from,int count) {
+        std::string line;
+        for(int i=0;i<count;i++) {char t[24];snprintf(t,sizeof t," %.4g",get<float>(game+from+i*4));line+=t;}
+        note("PhotoModeExtended:   %s:%s",name,line.c_str());
+    };
+    list("rained on",rainFade,2);list("levels",skyWet,8);list("wet settings",0x876F8CC,22);
+    list("region",0xAB49F80,20);list("region, drawn",0xAB4B640,20);
+}
+void setClock(int hours,int minutes,int seconds) {
+    {const ScriptLock lock;reinterpret_cast<void(GAME_CALL*)(int,int,int,bool)>(game+clockSet)(hours,minutes,seconds,false);}
+    note("PhotoModeExtended: time set to %02d:%02d, the clock says %02d:%02d",hours,minutes,get<int>(game+skyClock),get<int>(game+skyClock+4));
+}
+void skyWork() {
+    static ULONGLONG open=0,changed=0,again=0;static int type=-1;static float sky=0;
+    const auto time=GetTickCount64();
+    if(photoOpen()) open=time;
+    else if(!ownSky.known || time-open<1500) return;                   // a long frame is not the end of Photo Mode
+    else {
+        if(timeIs>=0) setClock(ownSky.hours,ownSky.minutes,ownSky.seconds);
+        if(weatherIs) {
+            const ScriptLock lock;
+            ownSky.each([](uint64_t at,auto& bytes){memcpy(game+at,bytes,sizeof bytes);});
+            note("PhotoModeExtended: the game's own weather is back");
+        }
+        if(wetIs>=0) {ownWet();note("PhotoModeExtended: the ground is as wet as before");}
+        wetWant=wetIs=-1;wetKnown=false;
+        ownSky.known=false;timeWant=timeIs=ownMinutes=-1;weatherWant=weatherIs=0;changed=0;
+        return;
+    }
+    if(!ownSky.known) {
+        const int h=get<int>(game+skyClock),m=get<int>(game+skyClock+4),s=get<int>(game+skyClock+8);
+        ownSky.weather=!memcmp(game+weatherSet,skyBytes,sizeof skyBytes);int kinds=0;
+        for(int i=1;i<weatherCount;i++) {
+            uint32_t found=0;
+            if(ownSky.weather) for(auto name:weathers[i].names) if(!found && weatherKind(name)>=0) found=name;
+            weatherHash[i]=found;kinds+=found!=0;
+        }
+        auto keep=[](uint64_t at,auto& bytes){memcpy(bytes,game+at,sizeof bytes);};
+        ownSky.each(keep);ownSky.eachWet(keep);
+        wetKnown=!memcmp(game+wetUpdate,wetBytes,sizeof wetBytes);
+        ownSky.hours=h;ownSky.minutes=m;ownSky.seconds=s;ownSky.known=true;
+        if(h>=0&&h<24&&m>=0&&m<60&&s>=0&&s<60&&!memcmp(game+clockSet,clockBytes,sizeof clockBytes)) ownMinutes=h*60+m;
+        note("PhotoModeExtended: the game's own time is %02d:%02d, sky drawn for %.2f h, weather %d/%d, %d of %d kinds found%s",h,m,get<float>(game+0x8617FC0)*24,
+            get<int>(game+skyTypes),get<int>(game+skyTypes+4),kinds,weatherCount-1,ownMinutes<0?", time not available":"");
+        noteWet("the game's own ground");
+    }
+    if(const int want=timeWant;want!=timeIs) {
+        if(want<0) setClock(ownSky.hours,ownSky.minutes,ownSky.seconds); else setClock(want/2,want%2*30,0);
+        timeIs=want;changed=time;sky=get<float>(game+0x8617FC0);
+    }
+    static Rain rain{};
+    const int want=weatherWant;
+    // Set again if the game's own weather comes through, at most once a second.
+    const bool lost=want && want==weatherIs && get<int>(game+skyTypes)!=type && time-again>1000;
+    if(want!=weatherIs || lost) {
+        if(want) {
+            {
+                const ScriptLock lock;
+                if(const int kind=weatherKind(weatherHash[want]);kind>=0) {
+                    reinterpret_cast<void(GAME_CALL*)(int,int,float,bool)>(game+weatherSet)(kind,kind,0,true);
+                    rain=rainOf(kind,weathers[want].rain);
+                } else rain=rainOf(get<int>(game+skyTypes),0);
+            }
+            type=get<int>(game+skyTypes);
+            if(!lost) note("PhotoModeExtended: weather set to %s (%d), clouds %.2f, rain %.2f, snow %.2f",weathers[want].words,type,rain.level[0],rain.level[1],rain.level[2]);
+        } else {
+            const ScriptLock lock;
+            ownSky.each([](uint64_t at,auto& bytes){memcpy(game+at,bytes,sizeof bytes);});
+            note("PhotoModeExtended: the game's own weather is back");
+        }
+        weatherIs=want;again=time;if(!lost) {changed=time;sky=get<float>(game+0x8617FC0);}
+    }
+    if(want) memcpy(game+skyRain,&rain,sizeof rain);
+    // The ground. Set again if the game's own level comes through, at most once a second.
+    static ULONGLONG wetTime=0;static float wetSet=0;
+    const int wet=wetWant;const bool dried=wet>=0 && wet==wetIs && get<float>(game+skyWet+16)!=wetSet && time-wetTime>1000;
+    if(wet!=wetIs || dried) {
+        if(wet>=0) setWet(float(wet)/10); else ownWet();
+        wetSet=get<float>(game+skyWet+16);wetIs=wet;wetTime=time;
+        if(!dried) {
+            changed=time;sky=get<float>(game+0x8617FC0);
+            float dry,pile;memcpy(&dry,ownSky.wet+20,4);memcpy(&pile,ownSky.pile,4);
+            note("PhotoModeExtended: ground %s: wet %.2f, puddles %.2f (this weather's own %.2f to %.2f; the game's own water %.2f, dryness %.2f)",wet<0?"as in the game":"set",get<float>(game+skyWet+8),wetSet,
+                get<float>(game+0xAB49F84),get<float>(game+wetLimit),pile,dry);
+        }
+    }
+    if(wet>=0) holdWet(float(wet)/10);
+    // Whether the picture follows while the world stands still: the time the sky is drawn for, and the rain.
+    if(changed && time-changed>1500) {
+        changed=0;
+        note("PhotoModeExtended: 1.5 s later: clock %02d:%02d, sky drawn for %.2f h (was %.2f), weather %d/%d (%.2f)",get<int>(game+skyClock),get<int>(game+skyClock+4),
+            get<float>(game+0x8617FC0)*24,sky*24,get<int>(game+skyTypes),get<int>(game+skyTypes+4),get<float>(game+skyTypes+8));
+        noteWet("ground");
+    }
+}
 // Runs after every update of a Photo Mode camera, and in ticks the rest of the time.
+bool readByRunner() {
+#ifdef _WIN32
+    if(padSlot.before!=game+padFunction) return true;
+#endif
+    return memcmp(game+padFunction,padBytes,sizeof padBytes)!=0;
+}
 void work() {
     std::unique_lock guard(workLock,std::try_to_lock);
     if(!guard) return;
+    skyWork();
     static bool logged=false;
     if(!logged && seen.load(std::memory_order_relaxed)) {
         logged=true;
@@ -1296,7 +1996,7 @@ void work() {
     static bool padLogged=false;
     if(!padLogged && padSeen.load(std::memory_order_relaxed)) {
         padLogged=true;
-        host->log(host->ctx,VISE_LOG_INFO,view(memcmp(game+padFunction,padBytes,sizeof padBytes)?
+        host->log(host->ctx,VISE_LOG_INFO,view(readByRunner()?
             "PhotoModeExtended: controller found, read by the runner":"PhotoModeExtended: controller found"));
     }
     // Only if the game's light update is not running: it does this itself, at a better moment.
@@ -1309,7 +2009,11 @@ void work() {
     // How Photo Mode holds the world still, read only: once per visit, a few seconds in.
     static ULONGLONG since=0;static bool told=false;static uint32_t clock=0;
     if(!photoOpen()) {since=0;told=false;}
-    else if(!since) {since=GetTickCount64();clock=get<uint32_t>(game+0xABBEF40);}
+    else if(!since) {
+        since=GetTickCount64();
+        if(const auto at=placeTime.load()) note("PhotoModeExtended: Photo Mode opened, the player's place is %.1f s old",float(since-at)/1000);
+        clock=get<uint32_t>(game+0xABBEF40);
+    }
     else if(!told && GetTickCount64()-since>3000) {
         told=true;
         note("PhotoModeExtended: pause state: user %d, menu %d (asked %d), mask %d, requests %u/%u, scale %.3g, world moved %u ms in 3 s",
@@ -1323,8 +2027,27 @@ void work() {
     }
     for(auto& line:lines) host->log(host->ctx,VISE_LOG_INFO,{line.data(),line.size()});
 }
+// Asking the game for the player's place can hold up the frame: 20 to 30 ms now and then under
+// Tequila's native version, once 0.95 s soon after the start. Only light presets need it. So it is
+// asked for when Options is pressed, the way to the pause menu and Photo Mode, and otherwise only
+// every ten seconds, in case Photo Mode was opened some other way. Not at all in the first 30 s.
 void VISE_CALL tick(void*,double) {
-    rememberPlayer();
+    constexpr ULONGLONG first=30000,every=10000;
+    static ULONGLONG started=0,asked=0;static int told=0;
+    const auto time=GetTickCount64();
+    if(!started) started=asked=time;
+    const bool pressed=placeWanted.exchange(false);
+    if(pressed || (time-started>first && time-asked>every)) {
+        LARGE_INTEGER from,to;QueryPerformanceCounter(&from);
+        rememberPlayer();
+        QueryPerformanceCounter(&to);
+        asked=time;
+        const float took=flight.seconds(to.QuadPart-from.QuadPart)*1000;
+        if(told<30 && (told<3||took>8)) {
+            told++;
+            note("PhotoModeExtended: player's place took %.2f ms (%s, %.0f s after the start)",took,pressed?"Options":"by the clock",float(time-started)/1000);
+        }
+    }
     work();
 }
 
@@ -1336,7 +2059,9 @@ template<class F,size_t N> vise_status_t hook(uint64_t rva,F* detour,F** origina
     d.original=reinterpret_cast<void**>(original);
     d.expected=bytes;
     d.expected_len=N;
-    return host->register_hook(host->ctx,&d,id);
+    const auto status=host->register_hook(host->ctx,&d,id);
+    if(status!=VISE_OK) noteNow("PhotoModeExtended: the game function at %llX could not be used (%d)",static_cast<unsigned long long>(rva),int(status));
+    return status;
 }
 void cleanup() {
     shotCancel=true;stage.end();
@@ -1348,7 +2073,6 @@ void cleanup() {
     if(writeHook.id) host->unregister_hook(host->ctx,writeHook);
     if(addHook.id) host->unregister_hook(host->ctx,addHook);
     if(lightHook.id) host->unregister_hook(host->ctx,lightHook);
-    if(textHook.id) host->unregister_hook(host->ctx,textHook);
 #ifdef _WIN32
     padSlot.remove();
 #endif
@@ -1358,14 +2082,13 @@ void cleanup() {
     if(framingHook.id) host->unregister_hook(host->ctx,framingHook);
     if(sweepHook.id) host->unregister_hook(host->ctx,sweepHook);
     if(collisionHook.id) host->unregister_hook(host->ctx,collisionHook);
-    hudHook=tickHook=writeHook=addHook=lightHook=textHook=padHook=updateHook=standingHook=framingHook=sweepHook=collisionHook={};
+    hudHook=tickHook=writeHook=addHook=lightHook=padHook=updateHook=standingHook=framingHook=sweepHook=collisionHook={};
     flight.stop();
 }
 constexpr uint8_t collisionBytes[]={0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x28,0x40,0x8A,0xA9,0xE1,0x12,0x00,0x00,0x48,0x89,0xCE,0x48,0x89,0xD3,0x4C,0x89,0xC7};
 constexpr uint8_t sweepBytes[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0x58,0x0E,0x00,0x00,0xC5,0xF8,0x29,0xBC,0x24};
 constexpr uint8_t updateBytes[]={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0x30,0x01,0x00,0x00,0xC5,0x78,0x29,0xA4,0x24,0x20,0x01};
 constexpr uint8_t standingBytes[]={0x56,0x53,0x48,0x81,0xEC,0xB8,0x00,0x00,0x00,0xC5,0x78,0x29,0xB4,0x24,0xA0,0x00,0x00,0x00,0xC5,0x78,0x29,0xAC,0x24,0x90};
-constexpr uint8_t textBytes[]={0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x50,0x48,0x89,0xCE,0x48,0x8B,0x49,0x10,0x48,0x89,0xD7};
 constexpr uint8_t lightBytes[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x78,0x8B,0x69,0x24,0x48,0x89,0xCE,0x85,0xED};
 constexpr uint8_t addBytes[]={0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xEC,0x30,0x8B,0x59,0x24,0x48,0x89,0xCE};
 constexpr uint8_t writeBytes[]={0x55,0x56,0x57,0x48,0x83,0xEC,0x40,0x48,0x8D,0x6C,0x24,0x40,0x48,0x83,0xE4,0xE0};
@@ -1384,12 +2107,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) {
     if(const auto st=host->target_image(host->ctx,&image);st!=VISE_OK) return st;
     game=reinterpret_cast<uint8_t*>(image.base_address);
     loadSettings();
+#ifdef _WIN32
+    {   // Which launcher this is, for reports. Only the file's name, not the folder.
+        char path[MAX_PATH]{};GetModuleFileNameA(nullptr,path,MAX_PATH-1);
+        const char* name=strrchr(path,'\\');
+        noteNow("PhotoModeExtended: runner %s",name?name+1:path);
+    }
+#endif
     auto status=hook(0x0ABD500,&collisionUpdate,&collisionOriginal,collisionBytes,&collisionHook);
     if(status==VISE_OK) status=hook(0x4B913E0,&photoSweep,static_cast<decltype(&photoSweep)*>(nullptr),sweepBytes,&sweepHook);
     if(status==VISE_OK) status=hook(0x32237E0,&framingRead,&framingOriginal,framingBytes,&framingHook);
     if(status==VISE_OK) status=hook(0x3222D50,&orbitUpdate,&orbitOriginal,updateBytes,&updateHook);
     if(status==VISE_OK) status=hook(0x3220C70,&standingUpdate,&standingOriginal,standingBytes,&standingHook);
-    if(status==VISE_OK) status=hook(0x0C3F3E0,&textResolve,&textOriginal,textBytes,&textHook);
     if(status==VISE_OK) status=hook(0x2361430,&lightsApply,&lightsOriginal,lightBytes,&lightHook);
     if(status==VISE_OK) status=hook(0x2361BE0,&lightAdd,&addOriginal,addBytes,&addHook);
     if(status==VISE_OK) status=hook(0x45070E0,&framingWrite,&writeOriginal,writeBytes,&writeHook);

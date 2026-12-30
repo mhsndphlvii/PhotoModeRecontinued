@@ -17,16 +17,16 @@ Needs game build 1.0.2.1, offline story mode, a PengVIn with mod interface 1.6 o
 
 | Buttons | What they do |
 | --- | --- |
-| Options or Share (Menu or View) | Orbit camera / free camera |
+| Share (View) | Orbit camera / free camera |
 | Left stick, R2, L2 in free camera | Fly, rise, sink |
 | Options + D-pad up / down | Field of view |
 | Options + D-pad left / right | Roll |
-| Options + R1 | Extra tab: light presets, look and fly speed, high-res photo. L1, R1 or Circle closes it |
+| Options + R1 | Extra tab: light presets, look and fly speed, high-res photo. Circle or Options closes it |
 
 The Photo Mode camera also no longer collides with walls and objects.
 
-* **Light presets:** Square (X) saves, Cross (A) loads. Loaded lights light up at once. To edit one, open **Lighting** and choose an **Empty Slot**: the slot takes over a loaded light.
-* **High-res photo:** 2X or 4X the game's output resolution. Press Cross, hide the menu with Triangle (Y) during the countdown, then wait while the view jumps around. Circle cancels. The PNG goes to `PhotoModeExtended` in your pictures folder.
+* **Light presets:** Square (X) saves, Triangle (Y) loads. Loaded lights light up at once. To edit one, open **Lighting** and choose an **Empty Slot**: the slot takes over a loaded light.
+* **Render photo:** the game's output resolution, or 2X or 4X that. Press Cross, hide the menu with Triangle (Y) during the countdown, then wait while the view jumps around. Circle cancels. The PNG goes to `PhotoModeExtended` in your pictures folder.
 
 ## Good to know
 

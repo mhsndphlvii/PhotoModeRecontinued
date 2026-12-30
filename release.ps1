@@ -11,7 +11,7 @@ if (-not $env:VISE) { $env:VISE = "$env:TEMP\opencode\photo-vise" }
 if (-not $env:GAME) { $env:GAME = 'D:\scarlett\game_scarlett_master.exe' }
 if (-not (Test-Path "$env:VISE\sdk\include\vise.h")) { throw 'Set VISE to a VISE source checkout' }
 if (-not (Test-Path $env:GAME)) { throw 'Set GAME to game_scarlett_master.exe, build 1.0.2.1' }
-if ([IO.File]::ReadAllText("$root\version.h") -notmatch '#define PME_VERSION "(\d+\.\d+\.\d+)"') { throw 'No version in version.h' }
+if ([IO.File]::ReadAllText("$root\version.h") -notmatch '#define PME_VERSION "(\d+\.\d+\.\d+(?:-beta\.\d+)?)"') { throw 'No version in version.h' }
 $version = $Matches[1]
 $final = "$root\dist\$version"
 

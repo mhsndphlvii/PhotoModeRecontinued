@@ -131,15 +131,11 @@ inline Match settle(Image& tile,const Image& photo,Aim aim,float tanX,float tanY
             for(int c=0;c<3;c++) {own[c].row(y)[x]=float(p[c]);wanted[c].row(y)[x]=rgb[c];}
         }
     });
-    Plane shift[3];
     constexpr float luma[3]={.114f,.587f,.299f};
     for(int c=0;c<3;c++) {
-        const Plane ownLow=blur(own[c],8*k),wantedLow=blur(wanted[c],8*k);
         const Plane ownMid=blur(own[c],.7f*k),wantedMid=blur(wanted[c],.7f*k);
         const Plane ownCoarse=blur(own[c],2.f*k),wantedCoarse=blur(wanted[c],2.f*k);
-        shift[c]=Plane(w,h);
-        for(size_t i=0;i<shift[c].v.size();i++) {
-            shift[c].v[i]=wantedLow.v[i]-ownLow.v[i];
+        for(size_t i=0;i<ownBand.v.size();i++) {
             ownBand.v[i]+=luma[c]*(ownMid.v[i]-ownCoarse.v[i]);
             wantedBand.v[i]+=luma[c]*(wantedMid.v[i]-wantedCoarse.v[i]);
         }
@@ -157,6 +153,7 @@ inline Match settle(Image& tile,const Image& photo,Aim aim,float tanX,float tanY
         score+=ow.v[i]/std::max(std::sqrt(std::max(oo.v[i]*ww.v[i],0.f)),1.f);told++;
     }
     std::vector<double> used(static_cast<size_t>(h));
+    Plane use(w,h);
     rows(h,[&](int y) {
         for(int x=0;x<w;x++) {
             const float o=std::max(oo.row(y)[x],0.f),v=std::max(ww.row(y)[x],0.f),noise=3;
@@ -164,9 +161,28 @@ inline Match settle(Image& tile,const Image& photo,Aim aim,float tanX,float tanY
             // The tiles are taken without lens blur. Where the photo is a little softer, which shows
             // only when enlarged, the tile is used; where it is visibly blurred, the photo stays.
             const float t=ramp(alike,.3f,.55f)*ramp(even*std::min(1.f,alike/.85f),blurredBelow,sharpAbove);   // strong blur also changes the shapes
-            used[size_t(y)]+=t;
+            use.row(y)[x]=t;used[size_t(y)]+=t;
+        }
+    });
+    // Brightness is compared only where both show the same thing. Leaves that look different up close
+    // would otherwise darken what is around them: black blots between leaves, and a line in the sky.
+    Plane trust(w,h),shift[3];
+    for(size_t i=0;i<trust.v.size();i++) trust.v[i]=use.v[i]+.02f;
+    const Plane trusted=blur(trust,8*k);
+    for(int c=0;c<3;c++) {
+        shift[c]=Plane(w,h);
+        for(size_t i=0;i<trust.v.size();i++) shift[c].v[i]=trust.v[i]*(wanted[c].v[i]-own[c].v[i]);
+        shift[c]=blur(shift[c],8*k);
+        for(size_t i=0;i<trust.v.size();i++) shift[c].v[i]/=std::max(trusted.v[i],.01f);
+    }
+    rows(h,[&](int y) {
+        for(int x=0;x<w;x++) {
+            const float t=use.row(y)[x];
             uint8_t* p=tile.at(x,y);
-            for(int c=0;c<3;c++) p[c]=toByte(wanted[c].row(y)[x]*(1-t)+(own[c].row(y)[x]+shift[c].row(y)[x])*t);
+            for(int c=0;c<3;c++) {                                     // dark leaves stay dark, never plain black
+                const float o=own[c].row(y)[x];
+                p[c]=toByte(wanted[c].row(y)[x]*(1-t)+std::max(o+shift[c].row(y)[x],o*.6f)*t);
+            }
         }
     });
     double all=0;for(auto u:used) all+=u;
@@ -192,7 +208,7 @@ inline float sharper(const Image& a,const Image& b) {
     return n<8?0:sum/float(n);
 }
 // Puts settled tiles together. Parts no tile covers come from the plain photo.
-inline Image join(const std::vector<Image>& tiles,const Image& photo,const std::vector<Aim>& where,float tanX,float tanY,int scale) {
+inline Image join(const std::vector<Image>& tiles,const Image& photo,const std::vector<Aim>& where,float tanX,float tanY,int scale,std::atomic<int>* rowsDone=nullptr) {
     Image out;out.size(photo.w*scale,photo.h*scale);
     std::vector<Basis> bases;
     for(auto a:where) bases.push_back(aimed(a,tanX,tanY));
@@ -220,6 +236,7 @@ inline Image join(const std::vector<Image>& tiles,const Image& photo,const std::
             for(int c=0;c<3;c++) p[c]=toByte(sum[c]/total);
             p[3]=255;
         }
+        if(rowsDone) ++*rowsDone;
     });
     return out;
 }

@@ -140,6 +140,36 @@ public:
     }
 };
 
+// A PNG in memory, as red, green, blue, alpha.
+inline bool readPng(const unsigned char* data,size_t size,std::vector<uint8_t>& out,int& w,int& h) {
+    Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
+    if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return false;
+    bool done=false;
+    IStream* stream=nullptr;
+    if(const HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,size)) {
+        if(void* to=GlobalLock(memory)) {memcpy(to,data,size);GlobalUnlock(memory);}
+        if(FAILED(CreateStreamOnHGlobal(memory,TRUE,&stream))) {GlobalFree(memory);stream=nullptr;}
+    }
+    if(stream) {
+        {
+            Gdiplus::Bitmap picture(stream);Gdiplus::BitmapData bits;
+            w=int(picture.GetWidth());h=int(picture.GetHeight());
+            Gdiplus::Rect all(0,0,w,h);
+            if(w>0&&h>0&&picture.LockBits(&all,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&bits)==Gdiplus::Ok) {
+                out.resize(size_t(w)*h*4);
+                for(int y=0;y<h;y++) for(int x=0;x<w;x++) {
+                    const auto from=static_cast<const uint8_t*>(bits.Scan0)+ptrdiff_t(y)*bits.Stride+x*4;auto to=&out[(size_t(y)*w+x)*4];
+                    to[0]=from[2];to[1]=from[1];to[2]=from[0];to[3]=from[3];
+                }
+                picture.UnlockBits(&bits);done=true;
+            }
+        }
+        stream->Release();
+    }
+    Gdiplus::GdiplusShutdown(token);
+    return done;
+}
+
 inline bool writePng(const std::wstring& path,hires::Image& image) {
     Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
     if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return false;
@@ -152,13 +182,13 @@ inline bool writePng(const std::wstring& path,hires::Image& image) {
     Gdiplus::GdiplusShutdown(token);
     return saved;
 }
-// Pictures\PhotoModeExtended\Photo 2026-12-23 14-05-09 4x.png, or empty.
+// Pictures\Photo Mode Recontinued\Photo 2026-12-23 14-05-09 4x.png, or empty.
 inline std::wstring newFile(int scale) {
     PWSTR pictures=nullptr;std::wstring folder;
     wchar_t given[1024];
     if(const auto n=GetEnvironmentVariableW(L"PHOTO_MODE_EXTENDED_FOLDER",given,1024);n&&n<1024) folder=given;
     else {
-        if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures,0,nullptr,&pictures))) folder=std::wstring(pictures)+L"\\PhotoModeExtended";
+        if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures,0,nullptr,&pictures))) folder=std::wstring(pictures)+L"\\Photo Mode Recontinued";
         CoTaskMemFree(pictures);
     }
     if(folder.empty()||(!CreateDirectoryW(folder.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)) return {};

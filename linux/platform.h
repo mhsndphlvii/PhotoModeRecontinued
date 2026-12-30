@@ -179,12 +179,12 @@ inline std::string pictures() {
     while(found.size()>1&&found.back()=='/') found.pop_back();
     return found.empty()||found==home?std::string(home)+"/Pictures":found;    // switched off there: it names home
 }
-// Pictures/PhotoModeExtended/Photo 2026-12-23 14-05-09 4x.png, or empty.
+// Pictures/Photo Mode Recontinued/Photo 2026-12-23 14-05-09 4x.png, or empty.
 inline std::string newFile(int scale) {
     const char* given=getenv("PHOTO_MODE_EXTENDED_FOLDER");
     std::string folder=given&&*given=='/'?given:pictures();
     if(folder.empty()) return {};
-    if(!(given&&*given=='/')) folder+="/PhotoModeExtended";
+    if(!(given&&*given=='/')) folder+="/Photo Mode Recontinued";
     if(!makeFolder(folder)) return {};
     const time_t now=time(nullptr);tm t{};localtime_r(&now,&t);
     char name[96];snprintf(name,sizeof name,"/Photo %04d-%02d-%02d %02d-%02d-%02d %dx.png",t.tm_year+1900,t.tm_mon+1,t.tm_mday,t.tm_hour,t.tm_min,t.tm_sec,scale);
