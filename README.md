@@ -6,6 +6,8 @@ Makes GTA VI's own Photo Mode better: fly the camera anywhere, zoom further, cha
 
 **[Download beta 1](https://github.com/mhsndphlvii/PhotoModeRecontinued/releases)** &nbsp;|&nbsp; [How to install](#how-to-install) &nbsp;|&nbsp; [Controls](#controls) &nbsp;|&nbsp; [It does not work](#it-does-not-work)
 
+<p align="center"><img src="assets/screenshots/more-settings.jpg" alt="The More settings menu with weather, time of day and Render photo, and the controls panel at the top right" width="100%"><br><sub>More settings, with the controls panel at the top right</sub></p>
+
 ## What you need
 
 Check these four things before you install:
@@ -72,6 +74,12 @@ Tried it on another launcher? [Tell me](https://github.com/mhsndphlvii/PhotoMode
 
 ## Features
 
+| | |
+| :---: | :---: |
+| <img src="assets/screenshots/photo-1.jpg" alt="Photo under dark clouds" width="100%"> | <img src="assets/screenshots/photo-2.jpg" alt="Photo in green fog" width="100%"> |
+
+<p align="center"><sub>Photos taken with the mod, made smaller for this page</sub></p>
+
 * **Free camera:** fly anywhere, through walls too.
 * **More zoom and roll** than the game allows.
 * **Photos in original size, 2X or 4X**, saved as PNG in `Pictures\Photo Mode Recontinued`.
@@ -80,6 +88,14 @@ Tried it on another launcher? [Tell me](https://github.com/mhsndphlvii/PhotoMode
 * Buttons on screen change by themselves for Xbox, PlayStation or keyboard.
 
 ## Controls
+
+The panel at the top right shows the buttons for what you are using:
+
+| Xbox | PlayStation | Keyboard |
+| :---: | :---: | :---: |
+| <img src="assets/screenshots/controls-xbox.jpg" alt="Controls panel with Xbox buttons" width="100%"> | <img src="assets/screenshots/controls-playstation.jpg" alt="Controls panel with PlayStation buttons" width="100%"> | <img src="assets/screenshots/controls-keyboard.jpg" alt="Controls panel with keyboard keys" width="100%"> |
+
+<sub>The menu pictures on this page are previews: the mod's own menu drawn over a photo taken with it.</sub>
 
 In free camera:
 
