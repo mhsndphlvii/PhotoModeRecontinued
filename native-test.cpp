@@ -284,6 +284,13 @@ static void* redirect(HMODULE m,const char* name,void* to) {
 }
 #endif
 int main(int argc,char** argv) {
+#ifdef _WIN32
+    // Sleep(10) is 15 ms otherwise, and distances grow with it. Windows 11 ignores the wish while our
+    // window is covered, unless told not to.
+    PROCESS_POWER_THROTTLING_STATE always{PROCESS_POWER_THROTTLING_CURRENT_VERSION,PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,0};
+    SetProcessInformation(GetCurrentProcess(),ProcessPowerThrottling,&always,sizeof always);
+    timeBeginPeriod(1);
+#endif
     setvbuf(stdout,nullptr,_IONBF,0);
 #ifdef _WIN32
     // Last argument: when the runner takes over the pad update, before the plugin or after it.
@@ -512,7 +519,7 @@ int main(int argc,char** argv) {
             assert(near2(fov(),was)&&!says("FAST|FLY SPEED  ")&&!says("(FAST)")&&!says("FLYING FAST"));
             click();
         }
-        plain=true;guideFrame();assert(drawn.find("PHOTO MODE RECONTINUED|BY MHSNDPHLVII|1.0.0-BETA.1|")!=std::string::npos);plain=false;
+        plain=true;guideFrame();assert(drawn.find("PHOTO MODE RECONTINUED|BY MHSNDPHLVII|1.0.0-BETA.2|")!=std::string::npos);plain=false;
 #ifdef _WIN32
         puts("keyboard:");
         // Keys, and the buttons the runner makes of them at the same time.

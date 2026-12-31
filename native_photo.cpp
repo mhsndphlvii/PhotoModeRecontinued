@@ -1354,7 +1354,7 @@ void takePhoto() {
         const auto m=hires::settle(tiles[i],photo,where[i],wide,tall,scale);
         score+=m.score*m.share;seenPart+=m.share;
         shotProgress=.6f+.15f*float(i+1)/float(tiles.size());
-        note("PhotoModeExtended: photo part %d of %d: match %.2f, detail in %.0f%%, used %.0f%%",int(i)+1,int(tiles.size()),m.score,m.share*100,m.used*100);
+        note("PhotoModeExtended: photo part %d of %d: match %.2f, detail in %.0f%%, used %.0f%%, brightness x%.2f",int(i)+1,int(tiles.size()),m.score,m.share*100,m.used*100,m.gain);
     }
     // A plain photo is better than a wrong one.
     const bool fits=scale==1||seenPart<.01f*float(tiles.size())||score/seenPart>.3f;

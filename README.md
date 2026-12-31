@@ -34,7 +34,7 @@ Already have the latest VISE? Go to step 2.
 
 ### Step 2: install this mod
 
-1. Download `PhotoModeExtended-Native-1.0.0-beta.1.zip` from [this mod's download page](https://github.com/mhsndphlvii/PhotoModeRecontinued/releases). Do not use the green **Code** button: that is only the source code.
+1. Download `PhotoModeExtended-Native-1.0.0-beta.2.zip` from [this mod's download page](https://github.com/mhsndphlvii/PhotoModeRecontinued/releases). Do not use the green **Code** button: that is only the source code.
 2. Right-click the zip and choose **Extract All**.
 3. Copy the file `PhotoModeExtended.asi` into the **`plugins`** folder inside your launcher's folder. Replace the old file if Windows asks.
 
@@ -60,9 +60,9 @@ your launcher's folder\
 
 ## Which launchers work
 
-| Launcher | Beta 1 |
+| Launcher | Beta 2 |
 | --- | --- |
-| Tequila, also its native version | Played and works |
+| Tequila, also its native version | Played and works. The native version needs VISE 1.0.0 or newer |
 | VODKA, Vodka Continued | Should work, not played yet |
 | Larp More Better (LMB) | Should work, not played yet. Use the latest VISE |
 | LarpCity, Aura, CNF-Larp, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, ReVIctory, VIctory, Vesper, AmericasLauncher, Ignition | Should work, not played yet |
@@ -134,6 +134,7 @@ Try this first:
 | --- | --- |
 | Photo Mode looks the same as before | Check that `PhotoModeExtended.asi` is in `plugins`, not in `mods` or `native`, and that its name still ends in `.asi` |
 | There is no `vise.log` in the launcher's folder | VISE is not running. Do step 1 again and choose the launcher's folder |
+| The last line of `vise.log` says `still waiting for a game image` | Your VISE is too old for your launcher. The first line of the file shows its version. Native versions of launchers need 1.0.0 or newer: do step 1 again with the latest VISE |
 | `vise.log` says `this game build is not supported` | Your game is not version 1.0.2.1 |
 | `vise.log` says `could not install hooks` | Another mod may be in the way. Take the other mods out of `plugins` and try again |
 
@@ -159,6 +160,7 @@ Reports are public, and the log can contain folder names from your PC. Have a lo
 * Introduce an improved, more polished, and intuitive UI.
 * Simplify camera controls for a smoother and more user-friendly experience.
 * Further expand camera customization and photography features.
+* Shutter speed: motion blur for fast cars, like in the photo modes of racing games. The car stays sharp and the background streaks with its speed. Only an idea so far, not started.
 
 More improvements and features coming soon!
 

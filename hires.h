@@ -110,8 +110,9 @@ inline uint8_t toByte(float v) {return uint8_t(std::clamp(v+.5f,0.f,255.f));}
 // Makes a tile agree with the plain photo on everything the plain photo can show: brightness,
 // vignette and glow come from the photo, detail from the tile. Where the two differ in detail
 // (lens blur, or a tile that is off) the photo wins. Returns how well they line up, -1 to 1,
-// the part of the tile that had enough detail to tell, and the part of the tile that was used.
-struct Match {float score=0,share=0,used=0;};
+// the part of the tile that had enough detail to tell, the part of the tile that was used, and how
+// much brighter the photo is.
+struct Match {float score=0,share=0,used=0,gain=1;};
 inline constexpr float blurredBelow=.45f,sharpAbove=.7f;     // detail in the photo, compared with the tile
 inline float ramp(float v,float from,float to) {const float t=std::clamp((v-from)/(to-from),0.f,1.f);return t*t*(3-2*t);}
 inline Match settle(Image& tile,const Image& photo,Aim aim,float tanX,float tanY,int scale) {
@@ -131,6 +132,16 @@ inline Match settle(Image& tile,const Image& photo,Aim aim,float tanX,float tanY
             for(int c=0;c<3;c++) {own[c].row(y)[x]=float(p[c]);wanted[c].row(y)[x]=rgb[c];}
         }
     });
+    // The game may set its exposure anew for a zoomed view, most of all at dusk, and make the whole tile
+    // much brighter or darker. That goes first: the rest compares detail, which grows with brightness.
+    float gains=0;
+    for(int c=0;c<3;c++) {
+        double o=0,v=0;
+        for(size_t i=0;i<own[c].v.size();i+=3) {o+=own[c].v[i];v+=wanted[c].v[i];}
+        const float gain=float(std::clamp((v+1)/(o+1),.1,10.));
+        for(auto& p:own[c].v) p*=gain;
+        gains+=gain/3;
+    }
     constexpr float luma[3]={.114f,.587f,.299f};
     for(int c=0;c<3;c++) {
         const Plane ownMid=blur(own[c],.7f*k),wantedMid=blur(wanted[c],.7f*k);
@@ -164,29 +175,47 @@ inline Match settle(Image& tile,const Image& photo,Aim aim,float tanX,float tanY
             use.row(y)[x]=t;used[size_t(y)]+=t;
         }
     });
+    use=blur(use,2*k);                                                  // no hard edge between photo and tile
     // Brightness is compared only where both show the same thing. Leaves that look different up close
     // would otherwise darken what is around them: black blots between leaves, and a line in the sky.
-    Plane trust(w,h),shift[3];
+    Plane trust(w,h),shift[3],level[3];                                 // level: the tile's own brightness around here
     for(size_t i=0;i<trust.v.size();i++) trust.v[i]=use.v[i]+.02f;
     const Plane trusted=blur(trust,8*k);
     for(int c=0;c<3;c++) {
         shift[c]=Plane(w,h);
         for(size_t i=0;i<trust.v.size();i++) shift[c].v[i]=trust.v[i]*(wanted[c].v[i]-own[c].v[i]);
         shift[c]=blur(shift[c],8*k);
-        for(size_t i=0;i<trust.v.size();i++) shift[c].v[i]/=std::max(trusted.v[i],.01f);
+        level[c]=Plane(w,h);
+        for(size_t i=0;i<trust.v.size();i++) level[c].v[i]=trust.v[i]*own[c].v[i];
+        level[c]=blur(level[c],8*k);
+        for(size_t i=0;i<trust.v.size();i++) {
+            const float t=std::max(trusted.v[i],.01f);
+            shift[c].v[i]/=t;level[c].v[i]/=t;
+        }
     }
     rows(h,[&](int y) {
         for(int x=0;x<w;x++) {
             const float t=use.row(y)[x];
             uint8_t* p=tile.at(x,y);
-            for(int c=0;c<3;c++) {                                     // dark leaves stay dark, never plain black
-                const float o=own[c].row(y)[x];
-                p[c]=toByte(wanted[c].row(y)[x]*(1-t)+std::max(o+shift[c].row(y)[x],o*.6f)*t);
+            for(int c=0;c<3;c++) {
+                // Dark leaves stay dark, never plain black. The least is a part of what the photo has
+                // here, not of the tile: a tile that is too bright must still come down all the way.
+                const float o=own[c].row(y)[x],s=shift[c].row(y)[x],l=std::max(level[c].row(y)[x],1.f);
+                p[c]=toByte(wanted[c].row(y)[x]*(1-t)+std::max(o+s,o*.6f*std::clamp((l+s)/l,0.f,1.f))*t);
             }
         }
     });
+    // Glow, flares and lights that ran into plain white look different in a zoomed view, and would leave
+    // dark or bright rims around lamps. So whatever is wider than a few pixels of the photo is the
+    // photo's, and only finer detail is the tile's.
+    for(int c=0;c<3;c++) {
+        Plane off(w,h);
+        for(int y=0;y<h;y++) for(int x=0;x<w;x++) off.row(y)[x]=wanted[c].row(y)[x]-float(tile.at(x,y)[c]);
+        off=blur(off,1.5f*k);
+        rows(h,[&](int y) {for(int x=0;x<w;x++) {uint8_t& p=tile.at(x,y)[c];const float o=float(p);p=toByte(std::max(o+off.row(y)[x],o*.6f));}});
+    }
     double all=0;for(auto u:used) all+=u;
-    return {told?float(score/double(told)):0,float(double(told)*7/double(oo.v.size())),float(all/double(oo.v.size()))};
+    return {told?float(score/double(told)):0,float(double(told)*7/double(oo.v.size())),float(all/double(oo.v.size())),gains};
 }
 // How much sharper a picture is than another of the same view, from -1 to 1, by comparing the fine
 // detail block by block. Blocks without detail do not count.

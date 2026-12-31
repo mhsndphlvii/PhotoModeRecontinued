@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-beta.2 - 2026-12-31
+
+- Fixed 2X and 4X photos with lens blur: wide, hard-edged outlines around trees, poles and people, most of all in the evening. They came when the game made the zoomed-in parts much brighter or darker than the photo.
+- Fixed dark and bright rims around lamps, neon signs and lit windows in 2X and 4X photos at night. Lights keep the colour and glow they have on the screen.
+- README: the launchers' native versions need VISE 1.0.0 or newer, and what to do when `vise.log` keeps waiting for the game.
+
 ## 1.0.0-beta.1 - 2026-12-30
 
 - **Render photo** can also save the original size: exactly the picture on the screen, right away.

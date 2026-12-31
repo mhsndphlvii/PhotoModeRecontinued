@@ -45,5 +45,46 @@ int main() {
         const float more=sharper(clear,part(4)),less=sharper(part(4),clear),same=sharper(clear,clear);
         printf("sharper: %.2f, %.2f, %.2f\n",more,less,same);assert(more>.05f&&less<-.05f&&same==0);
     }
+    // The game sets its exposure anew for a zoomed view: the tiles are much brighter or darker than the
+    // photo. The result must look like the photo all the same, and what is blurred must stay blurred.
+    for(float gain:{.5f,1.5f,2.2f}) {
+        const int w=960,h=540,scale=2;const float tanY=std::tan(50*3.14159265f/360),tanX=tanY*16/9;
+        constexpr float dusk=.4f;                                       // dark enough that no tile runs into plain white
+        const Image truth=shoot({},tanX,tanY,w*scale,h*scale,dusk,.3f,float(8*scale)),photo=shoot({},tanX,tanY,w,h,dusk,.3f,8);
+        const auto where=aims(scale);std::vector<Image> tiles;
+        for(auto a:where) {tiles.push_back(shoot(aimed(a,tanX,tanY),tanX/scale,tanY/scale,w,h,dusk*gain,.3f,0));settle(tiles.back(),photo,a,tanX,tanY,scale);}
+        const Image made=join(tiles,photo,where,tanX,tanY,scale);
+        const float split=.5f+.5f*-.35f/tanX;
+        const double sharp=error(made,truth,split+.03f,1),soft=error(made,truth,0,split-.03f);
+        printf("tiles %.1f times as bright: error %.2f, blurred part %.2f\n",gain,sharp,soft);
+        assert(sharp<2 && soft<1.5);
+    }
+    {   // A lamp at night: its glow has a fixed size on the screen, so it covers less of the scene in a zoomed
+        // view, and it runs into plain white. Neither may leave a rim around the lamp.
+        const int w=960,h=540,scale=2;const float tanY=std::tan(50*3.14159265f/360),tanX=tanY*16/9;
+        const auto lamp=[](Image im,const Basis& b,float tx,float ty,float gain) {
+            const V3 d{.1f,1,.05f};const float depth=dot(d,b.front);
+            const float cx=(dot(d,b.right)/depth/tx+1)*.5f*float(im.w),cy=(1-dot(d,b.up)/depth/ty)*.5f*float(im.h);
+            for(int y=0;y<im.h;y++) for(int x=0;x<im.w;x++) {
+                const float r=std::hypot(float(x)-cx,float(y)-cy),light=gain*(r<8?400.f:180*std::exp(-(r-8)/14));
+                for(int c=0;c<3;c++) im.at(x,y)[c]=toByte(float(im.at(x,y)[c])+light);
+            }
+            return im;
+        };
+        const Image photo=lamp(shoot({},tanX,tanY,w,h,.2f,0,0),{},tanX,tanY,1);
+        const auto where=aims(scale);std::vector<Image> tiles;
+        for(auto a:where) {
+            const Basis b=aimed(a,tanX,tanY);
+            tiles.push_back(lamp(shoot(b,tanX/scale,tanY/scale,w,h,.34f,0,0),b,tanX/scale,tanY/scale,1.7f));
+            settle(tiles.back(),photo,a,tanX,tanY,scale);
+        }
+        const Image made=join(tiles,photo,where,tanX,tanY,scale);
+        Plane off(w,h);
+        for(int y=0;y<h;y++) for(int x=0;x<w;x++) for(int j=0;j<2;j++) for(int i=0;i<2;i++) off.row(y)[x]+=(float(made.at(2*x+i,2*y+j)[1])-float(photo.at(x,y)[1]))/4;
+        off=blur(off,2.5f);
+        float most=0;for(float v:off.v) most=std::max(most,std::fabs(v));
+        printf("lamp at night: %.1f off at most\n",most);
+        assert(most<6);
+    }
     puts("High-resolution photo tests passed.");
 }
