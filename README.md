@@ -1,10 +1,10 @@
-<p align="center"><img src="assets/logo.png" alt="Photo Mode Recontinued" width="620"><br><sub>by mhsndphlvii &nbsp; 1.0.0 beta 1</sub></p>
+<p align="center"><img src="assets/logo.png" alt="Photo Mode Recontinued" width="620"><br><sub>by mhsndphlvii &nbsp; 1.0.0 beta 2</sub></p>
 
 # Photo Mode Recontinued
 
 Makes GTA VI's own Photo Mode better: fly the camera anywhere, zoom further, change the time and weather, and save photos in 2X or 4X your screen's resolution.
 
-**[Download beta 1](https://github.com/mhsndphlvii/PhotoModeRecontinued/releases)** &nbsp;|&nbsp; [How to install](#how-to-install) &nbsp;|&nbsp; [Controls](#controls) &nbsp;|&nbsp; [It does not work](#it-does-not-work)
+**[Download beta 2](https://github.com/mhsndphlvii/PhotoModeRecontinued/releases)** &nbsp;|&nbsp; [How to install](#how-to-install) &nbsp;|&nbsp; [Controls](#controls) &nbsp;|&nbsp; [It does not work](#it-does-not-work)
 
 <p align="center"><img src="assets/screenshots/more-settings.jpg" alt="The More settings menu with weather, time of day and Render photo, and the controls panel at the top right" width="100%"><br><sub>More settings, with the controls panel at the top right</sub></p>
 
@@ -68,7 +68,7 @@ your launcher's folder\
 | LarpCity, Aura, CNF-Larp, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, ReVIctory, VIctory, Vesper, AmericasLauncher, Ignition | Should work, not played yet |
 | Kelvaroq | Not tested. Needs [its own VISE package](https://github.com/letilav0/VISE/blob/main/docs/kelvaroq.md) |
 | Coroq | Not tested. Cannot load this mod by itself |
-| Linux (PengVIn) | Not in beta 1. See [linux/README.md](linux/README.md) |
+| Linux (PengVIn) | Not in beta 2. See [linux/README.md](linux/README.md) |
 
 Tried it on another launcher? [Tell me](https://github.com/mhsndphlvii/PhotoModeRecontinued/issues/new), even if it just works.
 
